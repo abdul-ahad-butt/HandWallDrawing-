@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 
 export interface Env {
-  DB: D1Database
+  DB?: D1Database
   ALLOWED_ORIGIN?: string
 }
 
@@ -15,6 +15,25 @@ interface SessionRow {
   updated_at: string
 }
 
+const CREATE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  strokes_json TEXT NOT NULL,
+  stroke_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+)`
+
+const CREATE_INDEX_SQL = `CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions(updated_at DESC)`
+
+let schemaReady = false
+
+async function ensureSchema(db: D1Database): Promise<void> {
+  if (schemaReady) return
+  await db.batch([db.prepare(CREATE_TABLE_SQL), db.prepare(CREATE_INDEX_SQL)])
+  schemaReady = true
+}
+
 function isAllowedOrigin(origin: string, extraOriginsRaw?: string): boolean {
   if (!origin) return false
   if (
@@ -24,7 +43,7 @@ function isAllowedOrigin(origin: string, extraOriginsRaw?: string): boolean {
   ) {
     return true
   }
-  if (/^https:\/\/([a-z0-9-]+\.)*pages\.dev$/i.test(origin)) {
+  if (/^https:\/\/([a-z0-9-]+\.)+pages\.dev$/i.test(origin)) {
     return true
   }
   if (extraOriginsRaw) {
@@ -59,34 +78,56 @@ function formatSession(row: SessionRow) {
 
 const app = new Hono<{ Bindings: Env }>()
 
-app.use('/api/*', async (c, next) => {
+app.use('/*', async (c, next) => {
   const corsMiddleware = cors({
     origin: (origin) => (isAllowedOrigin(origin, c.env.ALLOWED_ORIGIN) ? origin : null),
-    allowMethods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowMethods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
     allowHeaders: ['Content-Type', 'Authorization'],
     maxAge: 86400,
   })
   return corsMiddleware(c, next)
 })
 
-app.options('/api/*', (c) => c.body(null, 204))
+app.options('/*', (c) => c.body(null, 204))
+
+app.get('/', (c) => {
+  return c.json({
+    service: 'HandWall API',
+    status: 'ok',
+    d1_bound: Boolean(c.env.DB),
+    endpoints: ['/api/health', '/api/sessions'],
+  })
+})
 
 app.get('/api/health', (c) => {
   return c.json({
     status: 'ok',
     runtime: 'cloudflare-worker',
-    database: 'd1',
+    database: c.env.DB ? 'd1' : 'not_bound',
   })
 })
 
 app.get('/api/sessions', async (c) => {
-  const { results } = await c.env.DB.prepare(
-    'SELECT id, name, strokes_json, stroke_count, created_at, updated_at FROM sessions ORDER BY updated_at DESC'
-  ).all<SessionRow>()
+  const db = c.env.DB
+  if (!db) {
+    return c.json({ error: "D1 database binding 'DB' not configured yet" }, 503)
+  }
+  await ensureSchema(db)
+  const { results } = await db
+    .prepare(
+      'SELECT id, name, strokes_json, stroke_count, created_at, updated_at FROM sessions ORDER BY updated_at DESC'
+    )
+    .all<SessionRow>()
   return c.json((results ?? []).map(formatSession))
 })
 
 app.post('/api/sessions', async (c) => {
+  const db = c.env.DB
+  if (!db) {
+    return c.json({ error: "D1 database binding 'DB' not configured yet" }, 503)
+  }
+  await ensureSchema(db)
+
   const body = await c.req.json<{ name?: unknown; strokes?: unknown }>().catch(() => null)
   if (!body || typeof body.name !== 'string' || !body.name.trim()) {
     return c.json({ error: 'Valid session name is required' }, 400)
@@ -99,9 +140,10 @@ app.post('/api/sessions', async (c) => {
   const strokesJson = JSON.stringify(strokes)
   const strokeCount = strokes.length
 
-  await c.env.DB.prepare(
-    'INSERT INTO sessions (id, name, strokes_json, stroke_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
-  )
+  await db
+    .prepare(
+      'INSERT INTO sessions (id, name, strokes_json, stroke_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+    )
     .bind(id, name, strokesJson, strokeCount, now, now)
     .run()
 
@@ -119,10 +161,17 @@ app.post('/api/sessions', async (c) => {
 })
 
 app.get('/api/sessions/:id', async (c) => {
+  const db = c.env.DB
+  if (!db) {
+    return c.json({ error: "D1 database binding 'DB' not configured yet" }, 503)
+  }
+  await ensureSchema(db)
+
   const id = c.req.param('id')
-  const row = await c.env.DB.prepare(
-    'SELECT id, name, strokes_json, stroke_count, created_at, updated_at FROM sessions WHERE id = ?'
-  )
+  const row = await db
+    .prepare(
+      'SELECT id, name, strokes_json, stroke_count, created_at, updated_at FROM sessions WHERE id = ?'
+    )
     .bind(id)
     .first<SessionRow>()
 
@@ -133,10 +182,17 @@ app.get('/api/sessions/:id', async (c) => {
 })
 
 app.patch('/api/sessions/:id', async (c) => {
+  const db = c.env.DB
+  if (!db) {
+    return c.json({ error: "D1 database binding 'DB' not configured yet" }, 503)
+  }
+  await ensureSchema(db)
+
   const id = c.req.param('id')
-  const existing = await c.env.DB.prepare(
-    'SELECT id, name, strokes_json, stroke_count, created_at, updated_at FROM sessions WHERE id = ?'
-  )
+  const existing = await db
+    .prepare(
+      'SELECT id, name, strokes_json, stroke_count, created_at, updated_at FROM sessions WHERE id = ?'
+    )
     .bind(id)
     .first<SessionRow>()
 
@@ -156,9 +212,10 @@ app.patch('/api/sessions/:id', async (c) => {
   const nextStrokeCount = hasStrokesUpdate ? rawStrokes.length : existing.stroke_count
   const now = new Date().toISOString()
 
-  await c.env.DB.prepare(
-    'UPDATE sessions SET name = ?, strokes_json = ?, stroke_count = ?, updated_at = ? WHERE id = ?'
-  )
+  await db
+    .prepare(
+      'UPDATE sessions SET name = ?, strokes_json = ?, stroke_count = ?, updated_at = ? WHERE id = ?'
+    )
     .bind(nextName, nextStrokesJson, nextStrokeCount, now, id)
     .run()
 
@@ -175,8 +232,14 @@ app.patch('/api/sessions/:id', async (c) => {
 })
 
 app.delete('/api/sessions/:id', async (c) => {
+  const db = c.env.DB
+  if (!db) {
+    return c.json({ error: "D1 database binding 'DB' not configured yet" }, 503)
+  }
+  await ensureSchema(db)
+
   const id = c.req.param('id')
-  const result = await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(id).run()
+  const result = await db.prepare('DELETE FROM sessions WHERE id = ?').bind(id).run()
   if ((result.meta?.changes ?? 0) === 0) {
     return c.json({ error: 'Session not found' }, 404)
   }

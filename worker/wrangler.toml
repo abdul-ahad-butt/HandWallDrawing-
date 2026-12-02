@@ -1,13 +1,11 @@
-name = "handwall-api"
+name = "handwalldrawing"
 main = "src/index.ts"
-compatibility_date = "2024-11-01"
+compatibility_date = "2025-01-01"
 
-# Create your D1 database first:
-#   npx wrangler d1 create handwall-db
-# Then replace <YOUR_D1_DATABASE_ID> below with the returned database_id,
-# and initialize the schema:
-#   npx wrangler d1 execute handwall-db --remote --file=./schema.sql
-[[d1_databases]]
-binding = "DB"
-database_name = "handwall-db"
-database_id = "<YOUR_D1_DATABASE_ID>"
+# Attach your Cloudflare D1 database ("handwall-db") with Variable name "DB"
+# in Cloudflare Dashboard -> Workers & Pages -> handwalldrawing -> Settings -> Bindings.
+# (Uncomment below only if deploying manually via CLI with an explicit database_id.)
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "handwall-db"
+# database_id = "<YOUR_D1_DATABASE_ID>"

@@ -1,6 +1,10 @@
 import type { Session, Stroke3D, TrackingSettings } from '@/types/handwall'
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
+const DEFAULT_PROD_API = 'https://handwalldrawing.ahad35738.workers.dev'
+const API_BASE = (
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.PROD ? DEFAULT_PROD_API : '')
+).replace(/\/$/, '')
 const LOCAL_SESSIONS_KEY = 'handwall_local_sessions_v1'
 
 function isLocalhost(): boolean {
@@ -155,10 +159,12 @@ export const apiClient = {
   },
 
   async getSettings(): Promise<Partial<TrackingSettings> | null> {
+    if (!isLocalhost() || import.meta.env.PROD) return null
     return await fetchJsonSafe('/api/settings')
   },
 
   async patchSettings(payload: Record<string, number | boolean>): Promise<void> {
+    if (!isLocalhost() || import.meta.env.PROD) return
     await fetchJsonSafe('/api/settings', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -167,6 +173,7 @@ export const apiClient = {
   },
 
   async controlLocalCamera(action: 'start' | 'stop'): Promise<boolean> {
+    if (!isLocalhost() || import.meta.env.PROD) return false
     const res = await fetchJsonSafe(`/api/camera/${action}`, { method: 'POST' })
     return Boolean(res)
   },
