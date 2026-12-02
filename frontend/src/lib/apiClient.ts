@@ -75,10 +75,38 @@ function writeLocalSessions(sessions: Session[]): void {
   }
 }
 
+async function fetchWithRetry(
+  url: string,
+  init?: RequestInit,
+  retries = 2
+): Promise<Response> {
+  let lastError: unknown = null
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController()
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000)
+    try {
+      const res = await fetch(url, {
+        ...init,
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      window.clearTimeout(timeoutId)
+      return res
+    } catch (err) {
+      window.clearTimeout(timeoutId)
+      lastError = err
+      if (attempt < retries) {
+        await new Promise((resolve) => window.setTimeout(resolve, 350))
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Network request failed')
+}
+
 async function fetchJsonSafe(path: string, init?: RequestInit): Promise<any | null> {
   if (!shouldUseRemoteApi()) return null
   try {
-    const res = await fetch(`${API_BASE}${path}`, init)
+    const res = await fetchWithRetry(`${API_BASE}${path}`, init, 2)
     if (!res.ok) return null
     const ct = res.headers.get('content-type') || ''
     if (!ct.includes('application/json')) return null

@@ -90,6 +90,18 @@ app.use('/*', async (c, next) => {
 
 app.options('/*', (c) => c.body(null, 204))
 
+app.get('/favicon.ico', (c) =>
+  c.body(null, 204, { 'Cache-Control': 'public, max-age=86400' })
+)
+
+app.use('/api/*', async (c, next) => {
+  c.header('Cache-Control', 'no-store')
+  await next()
+  if (c.res && !c.res.headers.has('Cache-Control')) {
+    c.res.headers.set('Cache-Control', 'no-store')
+  }
+})
+
 app.get('/', (c) => {
   return c.json({
     service: 'HandWall API',

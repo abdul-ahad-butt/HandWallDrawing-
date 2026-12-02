@@ -12,6 +12,36 @@ import { OneEuroFilter3D } from './oneEuroFilter'
 const MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'
 
+const MEDIAPIPE_NOISE_PATTERNS = [
+  'gl_context.cc',
+  'landmark_projection_calculator.cc',
+  'Graph successfully started running',
+  'Created TensorFlow Lite XNNPACK delegate',
+  'OpenGL error checking is disabled',
+  'Using NORM_RECT without IMAGE_DIMENSIONS',
+]
+
+let mediaPipeLogFilterInstalled = false
+
+function isMediaPipeNoise(args: unknown[]): boolean {
+  if (args.length === 0) return false
+  const text = args.map((a) => (typeof a === 'string' ? a : String(a ?? ''))).join(' ')
+  return MEDIAPIPE_NOISE_PATTERNS.some((pattern) => text.includes(pattern))
+}
+
+function installMediaPipeLogFilter() {
+  if (mediaPipeLogFilterInstalled || typeof console === 'undefined') return
+  mediaPipeLogFilterInstalled = true
+
+  for (const level of ['log', 'info', 'warn', 'error'] as const) {
+    const original = console[level].bind(console)
+    console[level] = (...args: unknown[]) => {
+      if (isMediaPipeNoise(args)) return
+      original(...args)
+    }
+  }
+}
+
 // Landmark indices
 const WRIST = 0
 const THUMB_TIP = 4
@@ -317,6 +347,7 @@ export class BrowserHandTracker {
 
   async initLandmarker(): Promise<'GPU' | 'CPU'> {
     if (this.landmarker) return this.delegate
+    installMediaPipeLogFilter()
 
     let vision
     try {
