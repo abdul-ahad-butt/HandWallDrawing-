@@ -1,11 +1,12 @@
 const PBKDF2_ITERATIONS = 100_000
-const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7
-const USERNAME_PATTERN = /^[a-zA-Z0-9_-]{3,24}$/
+const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 365 // 365 days for seamless multi-device concurrent sessions
+const USERNAME_PATTERN = /^[a-zA-Z0-9_-]{3,32}$/
 const FALLBACK_HMAC_SEED = 'handwall-d1-stateless-session-signing-key-v1'
 
 export interface AuthTokenPayload {
   sub: string
   username: string
+  jti?: string
   iat: number
   exp: number
 }
@@ -68,7 +69,7 @@ export function validateCredentials(
   if (!USERNAME_PATTERN.test(username)) {
     return {
       ok: false,
-      error: 'Username must be 3–24 characters using letters, numbers, underscores, or hyphens.',
+      error: 'Username must be 3–32 characters using letters, numbers, underscores, or hyphens.',
     }
   }
   if (password.length < 6 || password.length > 128) {
@@ -142,6 +143,7 @@ export async function signAuthToken(
   const payload: AuthTokenPayload = {
     sub: userId,
     username,
+    jti: crypto.randomUUID(),
     iat: nowSec,
     exp: nowSec + TOKEN_TTL_SECONDS,
   }

@@ -74,7 +74,7 @@ export function AuthGate({ onAuthSuccess }: AuthGateProps) {
             HandWall
           </h1>
           <p className="font-sans text-xs text-muted-slate">
-            Sign in to access your HandWall Studio
+            Login to access your HandWall Studio
           </p>
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/10 text-[10px] font-mono text-slate-300">
             <Cpu size={11} className="text-matrix-emerald" />
@@ -145,10 +145,10 @@ export function AuthGate({ onAuthSuccess }: AuthGateProps) {
             {submitting ? (
               <>
                 <Loader2 size={16} className="animate-spin text-neon-cyan" />
-                <span>Signing in...</span>
+                <span>Logging in...</span>
               </>
             ) : (
-              'Sign In & Enter Studio'
+              'Login'
             )}
           </button>
         </form>

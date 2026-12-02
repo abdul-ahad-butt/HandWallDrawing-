@@ -5,6 +5,7 @@ import {
   getAuthSecret,
   hashPassword,
   signAuthToken,
+  validateCredentials,
   verifyAuthToken,
   verifyPassword,
 } from './auth'
@@ -70,6 +71,13 @@ const CREATE_USER_UPDATED_INDEX_SQL = `CREATE INDEX IF NOT EXISTS idx_sessions_u
 
 let schemaReady = false
 
+function resolveOwnerCredentials(env?: Env): { ownerUsername: string; ownerPassword: string } {
+  return {
+    ownerUsername: (env?.ADMIN_USERNAME || 'HandWall-Drawing').trim(),
+    ownerPassword: env?.ADMIN_PASSWORD || 'AhadStack@Hand-Wall',
+  }
+}
+
 async function ensureSchema(db: D1Database, env?: Env): Promise<void> {
   if (schemaReady) return
   await db.batch([db.prepare(CREATE_USERS_TABLE_SQL), db.prepare(CREATE_SESSIONS_TABLE_SQL)])
@@ -83,13 +91,19 @@ async function ensureSchema(db: D1Database, env?: Env): Promise<void> {
 
   await db.batch([db.prepare(CREATE_UPDATED_INDEX_SQL), db.prepare(CREATE_USER_UPDATED_INDEX_SQL)])
 
-  // Idempotent owner account seed in D1 (PBKDF2-SHA256 + random 16-byte salt)
-  const ownerUsername = (env?.ADMIN_USERNAME || 'ahad_handwall').trim()
-  const ownerPassword = env?.ADMIN_PASSWORD || 'HandWall#2026!'
-  const existingOwner = await db
-    .prepare('SELECT id FROM users WHERE username = ? COLLATE NOCASE')
+  // Enforce single encrypted owner account in D1 hand-wall-db
+  const { ownerUsername, ownerPassword } = resolveOwnerCredentials(env)
+  await db
+    .prepare('DELETE FROM users WHERE LOWER(username) != LOWER(?)')
     .bind(ownerUsername)
-    .first<{ id: string }>()
+    .run()
+
+  const existingOwner = await db
+    .prepare(
+      'SELECT id, username, password_hash, salt FROM users WHERE LOWER(username) = LOWER(?)'
+    )
+    .bind(ownerUsername)
+    .first<Pick<UserRow, 'id' | 'username' | 'password_hash' | 'salt'>>()
 
   if (!existingOwner) {
     const ownerId = crypto.randomUUID()
@@ -104,6 +118,21 @@ async function ensureSchema(db: D1Database, env?: Env): Promise<void> {
         .run()
     } catch {
       // Concurrent isolate already inserted owner account
+    }
+  } else {
+    const matchesPassword = await verifyPassword(
+      ownerPassword,
+      existingOwner.salt,
+      existingOwner.password_hash
+    )
+    if (!matchesPassword || existingOwner.username !== ownerUsername) {
+      const { saltHex, hashHex } = await hashPassword(ownerPassword)
+      await db
+        .prepare(
+          'UPDATE users SET username = ?, password_hash = ?, salt = ? WHERE LOWER(username) = LOWER(?)'
+        )
+        .bind(ownerUsername, hashHex, saltHex, ownerUsername)
+        .run()
     }
   }
 
@@ -261,29 +290,33 @@ app.post('/api/auth/login', async (c) => {
   await ensureSchema(db, c.env)
 
   const body = await c.req.json<{ username?: unknown; password?: unknown }>().catch(() => null)
-  const username = typeof body?.username === 'string' ? body.username.trim() : ''
-  const password = typeof body?.password === 'string' ? body.password : ''
+  const check = validateCredentials(body?.username, body?.password)
+  if (!check.ok) {
+    return c.json({ error: 'Invalid username or password' }, 401)
+  }
 
-  if (!username || !password) {
-    return c.json({ error: 'Username and password are required' }, 400)
+  const { ownerUsername } = resolveOwnerCredentials(c.env)
+  if (check.username.toLowerCase() !== ownerUsername.toLowerCase()) {
+    return c.json({ error: 'Invalid username or password' }, 401)
   }
 
   const user = await db
     .prepare(
-      'SELECT id, username, password_hash, salt, created_at FROM users WHERE username = ? COLLATE NOCASE'
+      'SELECT id, username, password_hash, salt, created_at FROM users WHERE LOWER(username) = LOWER(?)'
     )
-    .bind(username)
+    .bind(ownerUsername)
     .first<UserRow>()
 
   if (!user) {
     return c.json({ error: 'Invalid username or password' }, 401)
   }
 
-  const valid = await verifyPassword(password, user.salt, user.password_hash)
+  const valid = await verifyPassword(check.password, user.salt, user.password_hash)
   if (!valid) {
     return c.json({ error: 'Invalid username or password' }, 401)
   }
 
+  // Stateless HMAC token supports unlimited concurrent/repeat logins with zero session limits
   const token = await signAuthToken(user.id, user.username, getAuthSecret(c.env.AUTH_SECRET))
   return c.json({
     token,
