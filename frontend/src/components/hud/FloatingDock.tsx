@@ -92,6 +92,7 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
     toggleArInspectOrbit,
     arZoom,
     studioZoom,
+    cameraFacing,
     zoomIn,
     zoomOut,
     resetZoom,
@@ -179,8 +180,12 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
           const dh = vRect.height * scaleY
 
           ctx.save()
-          ctx.translate(dx + dw, dy)
-          ctx.scale(-1, 1)
+          if (cameraFacing === 'user') {
+            ctx.translate(dx + dw, dy)
+            ctx.scale(-1, 1)
+          } else {
+            ctx.translate(dx, dy)
+          }
           if (lowLightActive) {
             ctx.filter = 'brightness(1.22) contrast(1.1)'
           }
@@ -399,12 +404,12 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
       </AnimatePresence>
 
       <motion.div
-        className="pointer-events-auto max-w-full"
+        className="pointer-events-auto max-w-[calc(100vw-12px)]"
         initial={{ y: 80, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
         transition={{ type: 'spring', stiffness: 300, damping: 30, delay: 0.35 }}
       >
-        <div className="glass-panel px-2.5 sm:px-3.5 lg:px-4 py-1.5 sm:py-2 flex flex-col sm:flex-row items-center gap-1 sm:gap-2 lg:gap-2.5 max-w-full">
+        <div className="glass-panel px-2 sm:px-3.5 lg:px-4 py-1.5 sm:py-2 flex flex-col sm:flex-row items-center gap-1 sm:gap-2 lg:gap-2.5 max-w-full overflow-x-auto md:overflow-visible">
           {/* Desktop / Tablet 4-Tool Creative Mode Strip (Write, Sketch, Color, Type) */}
           <div
             className="hidden sm:flex items-center p-0.5 rounded-lg bg-white/5 border border-white/10 shrink-0"
@@ -451,7 +456,7 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
                   onClick={() => setColor(color)}
                   data-tooltip={COLOR_LABELS[color]}
                   aria-label={`Select ${COLOR_LABELS[color]} color`}
-                  className="flex items-center justify-center min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0"
+                  className="flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0"
                 >
                   <span
                     className="block w-5 h-5 lg:w-6 lg:h-6 rounded-full transition-all duration-200 hover:scale-110"
@@ -560,7 +565,7 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
               onClick={undoStroke}
               disabled={!hasContent}
               aria-label="Undo Stroke"
-              className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 sm:p-1.5 flex items-center justify-center rounded-lg text-muted-slate hover:text-primary-text hover:bg-white/5 disabled:opacity-30 transition-all"
+              className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:p-1.5 flex items-center justify-center rounded-lg text-muted-slate hover:text-primary-text hover:bg-white/5 disabled:opacity-30 transition-all"
               data-tooltip="Undo"
             >
               <Undo2 size={15} />
@@ -571,7 +576,7 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
               onClick={redoStroke}
               disabled={!hasRedo}
               aria-label="Redo Stroke"
-              className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 sm:p-1.5 flex items-center justify-center rounded-lg text-muted-slate hover:text-primary-text hover:bg-white/5 disabled:opacity-30 transition-all"
+              className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:p-1.5 flex items-center justify-center rounded-lg text-muted-slate hover:text-primary-text hover:bg-white/5 disabled:opacity-30 transition-all"
               data-tooltip="Redo"
             >
               <Redo2 size={15} />
@@ -592,7 +597,7 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
               onClick={() => clearStrokes(false)}
               disabled={!hasContent}
               aria-label="Clear Canvas"
-              className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 sm:p-1.5 flex items-center justify-center rounded-lg text-muted-slate hover:text-red-400 hover:bg-red-900/20 disabled:opacity-30 transition-all"
+              className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:p-1.5 flex items-center justify-center rounded-lg text-muted-slate hover:text-red-400 hover:bg-red-900/20 disabled:opacity-30 transition-all"
               data-tooltip="Clear Canvas"
             >
               <Trash2 size={15} />
@@ -657,7 +662,7 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
               data-hand-clickable="true"
               onClick={() => setMobileToolsOpen((v) => !v)}
               aria-label="Tools and zoom options"
-              className={`md:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg transition-all ${mobileToolsOpen ? 'text-neon-cyan bg-cyan-900/25' : 'text-muted-slate'}`}
+              className={`md:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg transition-all ${mobileToolsOpen ? 'text-neon-cyan bg-cyan-900/25' : 'text-muted-slate'}`}
             >
               <SlidersHorizontal size={16} />
             </button>
@@ -667,7 +672,7 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
               onClick={onSaveSession}
               disabled={!hasContent}
               aria-label="Save Session"
-              className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 sm:p-1.5 flex items-center justify-center rounded-lg text-muted-slate hover:text-solar-gold hover:bg-yellow-900/20 disabled:opacity-30 transition-all"
+              className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:p-1.5 flex items-center justify-center rounded-lg text-muted-slate hover:text-solar-gold hover:bg-yellow-900/20 disabled:opacity-30 transition-all"
               data-tooltip="Save Session"
             >
               <Save size={15} />
@@ -677,7 +682,7 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
               data-hand-clickable="true"
               onClick={handleExportPng}
               aria-label="Export HD PNG"
-              className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 sm:p-1.5 flex items-center justify-center rounded-lg text-muted-slate hover:text-matrix-emerald hover:bg-emerald-900/20 transition-all"
+              className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:p-1.5 flex items-center justify-center rounded-lg text-muted-slate hover:text-matrix-emerald hover:bg-emerald-900/20 transition-all"
               data-tooltip="Export PNG"
             >
               <Download size={15} />

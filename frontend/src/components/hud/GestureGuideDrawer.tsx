@@ -9,6 +9,7 @@ import {
   type SmoothingPreset,
   type TrackingEngine,
 } from '@/types/handwall'
+import type { PerfTierOverride } from '@/lib/deviceProfiler'
 
 const GESTURES = [
   {
@@ -26,13 +27,13 @@ const GESTURES = [
   {
     gesture: '🤏',
     name: 'Hand Cursor (Thumb + Index Pinch)',
-    desc: 'Pinch thumb & index together to aim at any button, swatch, zoom toggle, or slider—hold 0.45s to click or slide Brush/Bloom!',
+    desc: 'Touch thumb & index tips together (< 0.22) at equal height to hover & hold-click any UI button or slider.',
     color: '#FFB800',
   },
   {
-    gesture: '🔍',
-    name: 'Wide Pull-Back Zoom (- / + / 0)',
-    desc: 'Pull back in AR Space (60%–220%) or orbit & zoom deep (2.5–16.0) inside 3D Studio without cropping your canvas.',
+    gesture: '🙌',
+    name: '2-Hand Pinch Zoom & Dock (- / + / 0)',
+    desc: 'Pinch both hands and spread apart / bring together to zoom smoothly (Medium/High), or use Zoom - / + in AR Space (100%–260%) & 3D Studio.',
     color: '#8B5CF6',
   },
 ]
@@ -62,6 +63,9 @@ export function GestureGuideDrawer({
   const trackingEngine = useHandWallStore((s) => s.trackingEngine)
   const setTrackingEngine = useHandWallStore((s) => s.setTrackingEngine)
   const gpuDelegate = useHandWallStore((s) => s.gpuDelegate)
+  const deviceProfile = useHandWallStore((s) => s.deviceProfile)
+  const perfTierOverride = useHandWallStore((s) => s.perfTierOverride)
+  const setPerfTierOverride = useHandWallStore((s) => s.setPerfTierOverride)
   const fistClearEnabled = useHandWallStore((s) => s.fistClearEnabled)
   const setFistClearEnabled = useHandWallStore((s) => s.setFistClearEnabled)
 
@@ -232,6 +236,51 @@ export function GestureGuideDrawer({
 
               {drawerTab === 'calibration' && (
                 <div className="flex flex-col gap-4 px-4 py-1">
+                  {/* Device & Performance Profile Selector */}
+                  <div className="p-3 rounded-xl border border-white/[0.08] bg-white/[0.02]">
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="font-sans text-xs font-semibold text-primary-text">
+                        Device Performance Tier
+                      </span>
+                      <span className="font-mono text-[10px] text-neon-cyan uppercase">
+                        {deviceProfile.activeTier}
+                      </span>
+                    </div>
+                    <p className="font-mono text-[10px] text-muted-slate mb-2.5 truncate">
+                      {deviceProfile.deviceClass.toUpperCase()} · {deviceProfile.osName} · {deviceProfile.browserName} · {deviceProfile.cores}c/{deviceProfile.memoryGb}GB
+                    </p>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {(
+                        [
+                          { id: 'auto', label: 'Auto' },
+                          { id: 'low', label: 'Low' },
+                          { id: 'medium', label: 'Balanced' },
+                          { id: 'high', label: 'High' },
+                        ] as ReadonlyArray<{ id: PerfTierOverride; label: string }>
+                      ).map(({ id, label }) => {
+                        const active = perfTierOverride === id
+                        return (
+                          <button
+                            type="button"
+                            key={id}
+                            onClick={() => {
+                              setPerfTierOverride(id)
+                              showToast(`Performance: ${label}`)
+                            }}
+                            aria-pressed={active}
+                            className={`py-1.5 px-1 rounded-lg text-[10px] font-medium border transition-all ${
+                              active
+                                ? 'border-neon-cyan/60 bg-cyan-950/50 text-neon-cyan'
+                                : 'border-white/10 bg-white/[0.03] text-muted-slate hover:text-primary-text'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
                   {/* Tracking Engine Selector */}
                   <div className="p-3 rounded-xl border border-white/[0.08] bg-white/[0.02]">
                     <div className="flex items-center justify-between mb-2">

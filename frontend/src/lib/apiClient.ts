@@ -11,7 +11,53 @@ const API_BASE = (
   import.meta.env.VITE_API_BASE_URL ||
   (import.meta.env.PROD ? DEFAULT_PROD_API : '')
 ).replace(/\/$/, '')
-const LOCAL_SESSIONS_KEY = 'handwall_local_sessions_v1'
+
+const AUTH_TOKEN_KEY = 'handwall_auth_token_v1'
+const LOCAL_SESSIONS_PREFIX = 'handwall_local_sessions_v2'
+
+export interface AuthUser {
+  id: string
+  username: string
+}
+
+export type AuthResult =
+  | { ok: true; user: AuthUser; token: string }
+  | { ok: false; error: string }
+
+let activeLocalUserId = 'guest'
+let unauthorizedHandler: (() => void) | null = null
+
+export function setLocalSessionScope(userId: string | null) {
+  activeLocalUserId = userId || 'guest'
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler
+}
+
+export function getStoredAuthToken(): string | null {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function setStoredAuthToken(token: string | null): void {
+  try {
+    if (token) {
+      localStorage.setItem(AUTH_TOKEN_KEY, token)
+    } else {
+      localStorage.removeItem(AUTH_TOKEN_KEY)
+    }
+  } catch {
+    // private browsing or storage disabled
+  }
+}
+
+function getLocalSessionsKey(): string {
+  return `${LOCAL_SESSIONS_PREFIX}_${activeLocalUserId}`
+}
 
 function isLocalhost(): boolean {
   if (typeof window === 'undefined') return true
@@ -19,7 +65,6 @@ function isLocalhost(): boolean {
 }
 
 function shouldUseRemoteApi(): boolean {
-  // On static hosts (*.pages.dev) with no VITE_API_BASE_URL set, skip /api fetches that return SPA HTML
   return Boolean(API_BASE) || isLocalhost()
 }
 
@@ -105,7 +150,7 @@ function normalizeSession(raw: any): Session {
 
 function readLocalSessions(): Session[] {
   try {
-    const raw = localStorage.getItem(LOCAL_SESSIONS_KEY)
+    const raw = localStorage.getItem(getLocalSessionsKey())
     if (!raw) return []
     const parsed = JSON.parse(raw)
     return Array.isArray(parsed) ? parsed.map(normalizeSession) : []
@@ -116,7 +161,7 @@ function readLocalSessions(): Session[] {
 
 function writeLocalSessions(sessions: Session[]): void {
   try {
-    localStorage.setItem(LOCAL_SESSIONS_KEY, JSON.stringify(sessions))
+    localStorage.setItem(getLocalSessionsKey(), JSON.stringify(sessions))
   } catch {
     // quota full or private browsing
   }
@@ -130,10 +175,16 @@ async function fetchWithRetry(
   let lastError: unknown = null
   for (let attempt = 0; attempt <= retries; attempt++) {
     const controller = new AbortController()
-    const timeoutId = window.setTimeout(() => controller.abort(), 8000)
+    const timeoutId = window.setTimeout(() => controller.abort(), 8500)
     try {
+      const headers = new Headers(init?.headers || {})
+      const token = getStoredAuthToken()
+      if (token && !headers.has('Authorization')) {
+        headers.set('Authorization', `Bearer ${token}`)
+      }
       const res = await fetch(url, {
         ...init,
+        headers,
         cache: 'no-store',
         signal: controller.signal,
       })
@@ -150,10 +201,19 @@ async function fetchWithRetry(
   throw lastError instanceof Error ? lastError : new Error('Network request failed')
 }
 
-async function fetchJsonSafe(path: string, init?: RequestInit): Promise<any | null> {
+async function fetchJsonSafe(
+  path: string,
+  init?: RequestInit,
+  notify401 = true
+): Promise<any | null> {
   if (!shouldUseRemoteApi()) return null
   try {
     const res = await fetchWithRetry(`${API_BASE}${path}`, init, 2)
+    if (res.status === 401 && notify401) {
+      setStoredAuthToken(null)
+      unauthorizedHandler?.()
+      return null
+    }
     if (!res.ok) return null
     const ct = res.headers.get('content-type') || ''
     if (!ct.includes('application/json')) return null
@@ -166,6 +226,93 @@ async function fetchJsonSafe(path: string, init?: RequestInit): Promise<any | nu
 export const apiClient = {
   getApiBase(): string {
     return API_BASE
+  },
+
+  async authRegister(username: string, password: string): Promise<AuthResult> {
+    if (!shouldUseRemoteApi()) {
+      return { ok: false, error: 'Authentication API endpoint is not configured.' }
+    }
+    try {
+      const res = await fetchWithRetry(
+        `${API_BASE}/api/auth/register`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        },
+        1
+      )
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data?.token || !data?.user) {
+        return {
+          ok: false,
+          error: typeof data?.error === 'string' ? data.error : 'Registration failed.',
+        }
+      }
+      setStoredAuthToken(data.token)
+      setLocalSessionScope(data.user.id)
+      return { ok: true, user: data.user, token: data.token }
+    } catch {
+      return { ok: false, error: 'Unable to reach HandWall server. Please try again.' }
+    }
+  },
+
+  async authLogin(username: string, password: string): Promise<AuthResult> {
+    if (!shouldUseRemoteApi()) {
+      return { ok: false, error: 'Authentication API endpoint is not configured.' }
+    }
+    try {
+      const res = await fetchWithRetry(
+        `${API_BASE}/api/auth/login`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        },
+        1
+      )
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data?.token || !data?.user) {
+        return {
+          ok: false,
+          error: typeof data?.error === 'string' ? data.error : 'Invalid username or password.',
+        }
+      }
+      setStoredAuthToken(data.token)
+      setLocalSessionScope(data.user.id)
+      return { ok: true, user: data.user, token: data.token }
+    } catch {
+      return { ok: false, error: 'Unable to reach HandWall server. Please try again.' }
+    }
+  },
+
+  async authMe(): Promise<AuthUser | null> {
+    const token = getStoredAuthToken()
+    if (!token || !shouldUseRemoteApi()) return null
+    try {
+      const res = await fetchWithRetry(`${API_BASE}/api/auth/me`, { method: 'GET' }, 1)
+      if (!res.ok) {
+        if (res.status === 401) setStoredAuthToken(null)
+        return null
+      }
+      const data = await res.json().catch(() => null)
+      if (data?.user?.id && data?.user?.username) {
+        setLocalSessionScope(data.user.id)
+        return data.user as AuthUser
+      }
+      return null
+    } catch {
+      return null
+    }
+  },
+
+  async authLogout(): Promise<void> {
+    try {
+      await fetchJsonSafe('/api/auth/logout', { method: 'POST' }, false)
+    } finally {
+      setStoredAuthToken(null)
+      setLocalSessionScope('guest')
+    }
   },
 
   async listSessions(): Promise<Session[]> {
@@ -252,21 +399,25 @@ export const apiClient = {
 
   async getSettings(): Promise<Partial<TrackingSettings> | null> {
     if (!isLocalhost() || import.meta.env.PROD) return null
-    return await fetchJsonSafe('/api/settings')
+    return await fetchJsonSafe('/api/settings', undefined, false)
   },
 
   async patchSettings(payload: Record<string, number | boolean>): Promise<void> {
     if (!isLocalhost() || import.meta.env.PROD) return
-    await fetchJsonSafe('/api/settings', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    })
+    await fetchJsonSafe(
+      '/api/settings',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      false
+    )
   },
 
   async controlLocalCamera(action: 'start' | 'stop'): Promise<boolean> {
     if (!isLocalhost() || import.meta.env.PROD) return false
-    const res = await fetchJsonSafe(`/api/camera/${action}`, { method: 'POST' })
+    const res = await fetchJsonSafe(`/api/camera/${action}`, { method: 'POST' }, false)
     return Boolean(res)
   },
 }

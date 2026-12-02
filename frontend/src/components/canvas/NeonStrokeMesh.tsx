@@ -26,9 +26,14 @@ function sampleAuroraColor(t: number, out: THREE.Color): THREE.Color {
   return out
 }
 
-function applyAuroraVertexColors(geo: THREE.TubeGeometry, tubularSegments: number) {
+function applyAuroraVertexColors(
+  geo: THREE.TubeGeometry,
+  tubularSegments: number,
+  radialSegments = RADIAL_SEGMENTS
+) {
   const posAttr = geo.attributes.position
   const count = posAttr.count
+  const ringVerts = radialSegments + 1
   const colors = new Float32Array(count * 3)
   const tmp = new THREE.Color()
   const hdrScale = 2.0
@@ -39,8 +44,8 @@ function applyAuroraVertexColors(geo: THREE.TubeGeometry, tubularSegments: numbe
     const r = tmp.r * hdrScale
     const g = tmp.g * hdrScale
     const b = tmp.b * hdrScale
-    for (let j = 0; j < RING_VERTS; j++) {
-      const vIdx = i * RING_VERTS + j
+    for (let j = 0; j < ringVerts; j++) {
+      const vIdx = i * ringVerts + j
       if (vIdx < count) {
         colors[vIdx * 3] = r
         colors[vIdx * 3 + 1] = g
@@ -102,7 +107,15 @@ function StrokeHalo({
   return <mesh geometry={geo} material={mat} />
 }
 
-function CompletedStrokeMesh({ stroke }: { stroke: Stroke3D }) {
+function CompletedStrokeMesh({
+  stroke,
+  radialSegments,
+  enableHalo,
+}: {
+  stroke: Stroke3D
+  radialSegments: number
+  enableHalo: boolean
+}) {
   const isAurora = stroke.color === 'aurora'
   const strokeKind: StrokeKind = stroke.strokeKind ?? 'neon'
   const tubularSegments = Math.min(Math.max(12, stroke.points.length * 3), 384)
@@ -125,15 +138,15 @@ function CompletedStrokeMesh({ stroke }: { stroke: Stroke3D }) {
   const geo = useMemo(() => {
     if (!curve) return new THREE.BufferGeometry()
     try {
-      const g = new THREE.TubeGeometry(curve, tubularSegments, effectiveRadius, RADIAL_SEGMENTS, false)
+      const g = new THREE.TubeGeometry(curve, tubularSegments, effectiveRadius, radialSegments, false)
       if (isAurora) {
-        applyAuroraVertexColors(g, tubularSegments)
+        applyAuroraVertexColors(g, tubularSegments, radialSegments)
       }
       return g
     } catch {
       return new THREE.BufferGeometry()
     }
-  }, [curve, tubularSegments, effectiveRadius, isAurora])
+  }, [curve, tubularSegments, effectiveRadius, radialSegments, isAurora])
 
   const capGeo = useMemo(
     () => new THREE.SphereGeometry(effectiveRadius, 10, 10),
@@ -219,7 +232,7 @@ function CompletedStrokeMesh({ stroke }: { stroke: Stroke3D }) {
         geometry={capGeo}
         material={endCapMat}
       />
-      {strokeKind === 'neon' && (
+      {enableHalo && strokeKind === 'neon' && (
         <StrokeHalo
           curve={curve}
           tubularSegments={tubularSegments}
@@ -255,6 +268,7 @@ export function NeonStrokeMesh() {
   const activeColor = useHandWallStore((s) => s.activeColor)
   const brushSize = useHandWallStore((s) => s.brushSize)
   const toolMode = useHandWallStore((s) => s.toolMode)
+  const deviceProfile = useHandWallStore((s) => s.deviceProfile)
   const pushStroke = useHandWallStore((s) => s.pushStroke)
 
   const activeMeshRef = useRef<THREE.Mesh>(null)
@@ -484,7 +498,12 @@ export function NeonStrokeMesh() {
   return (
     <group>
       {strokes.map((stroke) => (
-        <CompletedStrokeMesh key={stroke.id} stroke={stroke} />
+        <CompletedStrokeMesh
+          key={stroke.id}
+          stroke={stroke}
+          radialSegments={deviceProfile.studioTubeRadialSegments}
+          enableHalo={deviceProfile.activeTier !== 'low'}
+        />
       ))}
       {textStamps.map((stamp) => (
         <TextStamp3D key={stamp.id} stamp={stamp} />

@@ -16,6 +16,7 @@ export function CameraPiP({ browserStream = null }: CameraPiPProps) {
   const trackingEngine = useHandWallStore((s) => s.trackingEngine)
   const browserCamActive = useHandWallStore((s) => s.browserCamActive)
   const lowLightActive = useHandWallStore((s) => s.lowLightActive)
+  const cameraFacing = useHandWallStore((s) => s.cameraFacing)
   const showCameraPiP = useHandWallStore((s) => s.showCameraPiP)
   const setCameraPiP = useHandWallStore((s) => s.setCameraPiP)
   const cameraActive = useHandWallStore((s) => s.cameraActive)
@@ -202,7 +203,7 @@ export function CameraPiP({ browserStream = null }: CameraPiPProps) {
                 autoPlay
                 className="w-full h-full object-cover"
                 style={{
-                  transform: 'scaleX(-1)',
+                  transform: cameraFacing === 'user' ? 'scaleX(-1)' : undefined,
                   filter: lowLightActive ? 'brightness(1.25) contrast(1.12)' : undefined,
                 }}
               />

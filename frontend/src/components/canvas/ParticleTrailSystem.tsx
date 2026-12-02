@@ -4,7 +4,7 @@ import * as THREE from 'three'
 import { liveRefs, useHandWallStore } from '@/store/useHandWallStore'
 import type { StrokePoint } from '@/types/handwall'
 
-const MAX_SPARKS = 128
+const MAX_SPARKS = 160
 const SPARK_LIFETIME = 0.75
 
 interface Particle {
@@ -210,10 +210,15 @@ export function ParticleTrailSystem() {
   const shatterBursts = useHandWallStore((s) => s.shatterBursts)
   const removeShatterBurst = useHandWallStore((s) => s.removeShatterBurst)
   const lowPerfMode = useHandWallStore((s) => s.lowPerfMode)
+  const studioParticleCount = useHandWallStore((s) => s.deviceProfile.studioParticleCount)
+  const sparkCap = Math.min(
+    MAX_SPARKS,
+    lowPerfMode ? Math.min(30, studioParticleCount) : studioParticleCount
+  )
 
   return (
     <group>
-      <FingertipSparks color={activeColor} cap={lowPerfMode ? 48 : MAX_SPARKS} />
+      <FingertipSparks color={activeColor} cap={sparkCap} />
       {shatterBursts.map((burst) => (
         <ShatterBurst
           key={burst.id}

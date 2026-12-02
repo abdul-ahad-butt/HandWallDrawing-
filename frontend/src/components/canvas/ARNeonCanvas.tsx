@@ -11,6 +11,7 @@ import {
 } from '@/vision/coordinateMapper'
 import { chaikinSmoothPoints } from '@/vision/oneEuroFilter'
 import type { StrokeKind, StrokePoint, TextStamp } from '@/types/handwall'
+import type { ArGlowMode } from '@/lib/deviceProfiler'
 
 interface ARNeonCanvasProps {
   arCanvasRef?: React.MutableRefObject<HTMLCanvasElement | null>
@@ -91,22 +92,24 @@ function drawThreePassNeonStroke(
   pts: ReadonlyArray<{ px: number; py: number }>,
   color: string,
   brushPx: number,
-  bloomIntensity: number
+  bloomIntensity: number,
+  glowMode: ArGlowMode
 ) {
   if (pts.length === 0) return
   const { strokeStyle, glowColor } = resolveColorStyle(ctx, color, pts)
+  const blurScale = glowMode === 'fast' ? 0 : glowMode === 'medium' ? 0.55 : 1.0
 
   ctx.save()
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
 
-  // Pass 1: Outer Neon Halo
+  // Pass 1: Outer Neon Halo (blur-free translucent wide pass on 'fast'/low tier)
   traceQuadraticMidpoints(ctx, pts)
   ctx.strokeStyle = strokeStyle
-  ctx.lineWidth = brushPx * 2.2
-  ctx.globalAlpha = 0.28
+  ctx.lineWidth = brushPx * (glowMode === 'fast' ? 2.45 : 2.2)
+  ctx.globalAlpha = glowMode === 'fast' ? 0.24 : 0.28
   ctx.shadowColor = glowColor
-  ctx.shadowBlur = Math.max(0, 18 * bloomIntensity)
+  ctx.shadowBlur = blurScale > 0 ? Math.max(0, 18 * bloomIntensity * blurScale) : 0
   ctx.stroke()
 
   // Pass 2: Vibrant Neon Body
@@ -115,7 +118,7 @@ function drawThreePassNeonStroke(
   ctx.lineWidth = brushPx
   ctx.globalAlpha = 0.95
   ctx.shadowColor = glowColor
-  ctx.shadowBlur = Math.max(0, 8 * bloomIntensity)
+  ctx.shadowBlur = blurScale > 0 ? Math.max(0, 8 * bloomIntensity * blurScale) : 0
   ctx.stroke()
 
   // Pass 3: Luminous White Core
@@ -134,10 +137,12 @@ function drawSketchStroke(
   pts: ReadonlyArray<{ px: number; py: number; v?: number }>,
   color: string,
   brushPx: number,
-  bloomIntensity: number
+  bloomIntensity: number,
+  glowMode: ArGlowMode
 ) {
   if (pts.length === 0) return
   const { strokeStyle, glowColor } = resolveColorStyle(ctx, color, pts)
+  const blurScale = glowMode === 'fast' ? 0 : glowMode === 'medium' ? 0.5 : 1.0
 
   ctx.save()
   ctx.lineCap = 'round'
@@ -155,7 +160,7 @@ function drawSketchStroke(
 
   // Velocity-sensitive primary expressive stroke segments
   ctx.shadowColor = glowColor
-  ctx.shadowBlur = Math.max(0, 3.5 * bloomIntensity)
+  ctx.shadowBlur = blurScale > 0 ? Math.max(0, 3.5 * bloomIntensity * blurScale) : 0
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1]
     const b = pts[i]
@@ -187,10 +192,12 @@ function drawColorAirbrushStroke(
   pts: ReadonlyArray<{ px: number; py: number }>,
   color: string,
   brushPx: number,
-  bloomIntensity: number
+  bloomIntensity: number,
+  glowMode: ArGlowMode
 ) {
   if (pts.length === 0) return
   const { strokeStyle, glowColor } = resolveColorStyle(ctx, color, pts)
+  const blurScale = glowMode === 'fast' ? 0 : glowMode === 'medium' ? 0.55 : 1.0
 
   ctx.save()
   ctx.lineCap = 'round'
@@ -200,16 +207,17 @@ function drawColorAirbrushStroke(
   traceQuadraticMidpoints(ctx, pts)
   ctx.strokeStyle = strokeStyle
   ctx.lineWidth = brushPx * 2.6
-  ctx.globalAlpha = 0.32
+  ctx.globalAlpha = glowMode === 'fast' ? 0.28 : 0.32
   ctx.shadowColor = glowColor
-  ctx.shadowBlur = Math.max(12, brushPx * 2.2 * Math.max(0.8, bloomIntensity * 0.85))
+  ctx.shadowBlur =
+    blurScale > 0 ? Math.max(10, brushPx * 2.2 * Math.max(0.8, bloomIntensity * 0.85) * blurScale) : 0
   ctx.stroke()
 
   // Soft translucent marker pigment core
   traceQuadraticMidpoints(ctx, pts)
   ctx.strokeStyle = strokeStyle
   ctx.lineWidth = brushPx * 1.45
-  ctx.globalAlpha = 0.20
+  ctx.globalAlpha = 0.2
   ctx.shadowBlur = 0
   ctx.stroke()
 
@@ -221,7 +229,8 @@ function drawNeonTextStamp(
   stamp: TextStamp,
   viewW: number,
   viewH: number,
-  bloomIntensity: number
+  bloomIntensity: number,
+  glowMode: ArGlowMode
 ) {
   const px = stamp.nx * viewW
   const py = stamp.ny * viewH
@@ -231,6 +240,7 @@ function drawNeonTextStamp(
   const startY = py - ((lines.length - 1) * lineH) * 0.5
 
   const colorHex = stamp.color === 'aurora' ? '#00F0FF' : stamp.color
+  const blurScale = glowMode === 'fast' ? 0 : glowMode === 'medium' ? 0.55 : 1.0
 
   ctx.save()
   ctx.font = `700 ${Math.round(fontPx)}px "Space Grotesk", "Plus Jakarta Sans", sans-serif`
@@ -248,10 +258,17 @@ function drawNeonTextStamp(
       fill = grad
     }
 
+    if (glowMode === 'fast') {
+      ctx.strokeStyle = colorHex
+      ctx.lineWidth = Math.max(2, fontPx * 0.08)
+      ctx.globalAlpha = 0.45
+      ctx.strokeText(line, px, y)
+    }
+
     // Outer neon bloom pass
     ctx.fillStyle = fill
     ctx.shadowColor = colorHex
-    ctx.shadowBlur = Math.max(8, 18 * bloomIntensity)
+    ctx.shadowBlur = blurScale > 0 ? Math.max(6, 18 * bloomIntensity * blurScale) : 0
     ctx.globalAlpha = 0.96
     ctx.fillText(line, px, y)
 
@@ -278,6 +295,7 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
   const pointerDownRef = useRef(false)
   const pointerInsideRef = useRef(false)
   const pointerNormRef = useRef<{ nx: number; ny: number }>({ nx: 0.5, ny: 0.5 })
+  const touchPinchDistRef = useRef<number | null>(null)
 
   const bindCanvasRef = (el: HTMLCanvasElement | null) => {
     localCanvasRef.current = el
@@ -292,12 +310,14 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
 
     let viewW = window.innerWidth
     let viewH = window.innerHeight
-    let dpr = Math.min(window.devicePixelRatio || 1, 1.5)
+    let currentMaxDpr = useHandWallStore.getState().deviceProfile.arMaxDpr
+    let dpr = Math.min(window.devicePixelRatio || 1, currentMaxDpr)
 
     const resize = () => {
+      currentMaxDpr = useHandWallStore.getState().deviceProfile.arMaxDpr
       viewW = Math.max(1, window.innerWidth)
       viewH = Math.max(1, window.innerHeight)
-      dpr = Math.min(window.devicePixelRatio || 1, 1.5)
+      dpr = Math.min(window.devicePixelRatio || 1, currentMaxDpr)
       canvas.width = Math.round(viewW * dpr)
       canvas.height = Math.round(viewH * dpr)
       canvas.style.width = `${viewW}px`
@@ -337,6 +357,11 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
     const renderLoop = (nowMs: number) => {
       rafId = requestAnimationFrame(renderLoop)
       const st = useHandWallStore.getState()
+      const glowMode = st.deviceProfile.arGlowMode
+
+      if (st.deviceProfile.arMaxDpr !== currentMaxDpr) {
+        resize()
+      }
 
       const vRect = getRenderedVideoRect(videoRef?.current ?? null, st.arZoom, viewW, viewH)
       liveRefs.videoRect = vRect
@@ -448,11 +473,11 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
         kind: StrokeKind
       ) => {
         if (kind === 'color') {
-          drawColorAirbrushStroke(ctx, pts, color, brushPx, st.bloomIntensity)
+          drawColorAirbrushStroke(ctx, pts, color, brushPx, st.bloomIntensity, glowMode)
         } else if (kind === 'sketch') {
-          drawSketchStroke(ctx, pts, color, brushPx, st.bloomIntensity)
+          drawSketchStroke(ctx, pts, color, brushPx, st.bloomIntensity, glowMode)
         } else {
-          drawThreePassNeonStroke(ctx, pts, color, brushPx, st.bloomIntensity)
+          drawThreePassNeonStroke(ctx, pts, color, brushPx, st.bloomIntensity, glowMode)
         }
       }
 
@@ -500,7 +525,7 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
 
       // Placed Glowing Text Stamps
       for (const stamp of st.textStamps) {
-        drawNeonTextStamp(ctx, stamp, viewW, viewH, st.bloomIntensity)
+        drawNeonTextStamp(ctx, stamp, viewW, viewH, st.bloomIntensity, glowMode)
       }
 
       ctx.restore()
@@ -660,7 +685,17 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
         }
       }}
       onTouchStart={(e) => {
+        if (e.touches.length === 2) {
+          pointerDownRef.current = false
+          liveRefs.isDrawing = false
+          liveRefs.cancelActiveStroke = true
+          const t0 = e.touches[0]
+          const t1 = e.touches[1]
+          touchPinchDistRef.current = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY)
+          return
+        }
         if (e.touches.length !== 1 || !canPointerDrive()) return
+        touchPinchDistRef.current = null
         pointerInsideRef.current = true
         pointerDownRef.current = true
         liveRefs.mouseActive = true
@@ -671,11 +706,26 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
         useHandWallStore.getState().setGestureState('DRAW_3D', 0)
       }}
       onTouchMove={(e) => {
+        if (e.touches.length === 2 && touchPinchDistRef.current !== null) {
+          const t0 = e.touches[0]
+          const t1 = e.touches[1]
+          const nextDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY)
+          const delta = nextDist - touchPinchDistRef.current
+          if (Math.abs(delta) > 1.5) {
+            const st = useHandWallStore.getState()
+            st.setArZoom(st.arZoom + delta * 0.0055)
+            touchPinchDistRef.current = nextDist
+          }
+          return
+        }
         if (e.touches.length !== 1 || !pointerDownRef.current || !canPointerDrive()) return
         const t = e.touches[0]
         updatePointerPos(t.clientX, t.clientY)
       }}
-      onTouchEnd={() => {
+      onTouchEnd={(e) => {
+        if (e.touches.length < 2) {
+          touchPinchDistRef.current = null
+        }
         if (!pointerDownRef.current) return
         pointerDownRef.current = false
         pointerInsideRef.current = false
@@ -684,6 +734,7 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
         useHandWallStore.getState().setGestureState('IDLE', 0)
       }}
       onTouchCancel={() => {
+        touchPinchDistRef.current = null
         pointerDownRef.current = false
         pointerInsideRef.current = false
         liveRefs.isDrawing = false

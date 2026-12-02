@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Check, Delete, CornerDownLeft, X, Eraser, ArrowUp } from 'lucide-react'
 import { useHandWallStore, liveRefs } from '@/store/useHandWallStore'
@@ -59,6 +59,15 @@ export function AirKeyboardOverlay() {
   const [flashKey, setFlashKey] = useState<string | null>(null)
   const flashTimer = useRef<number | null>(null)
 
+  useEffect(() => {
+    return () => {
+      if (flashTimer.current) {
+        window.clearTimeout(flashTimer.current)
+        flashTimer.current = null
+      }
+    }
+  }, [])
+
   const previewColor = activeColor === 'aurora' ? '#00F0FF' : activeColor
 
   const triggerFlash = (k: string) => {
@@ -111,7 +120,7 @@ export function AirKeyboardOverlay() {
   }
 
   const keyClass = (id: string, extra = '') =>
-    `min-h-[40px] sm:min-h-[42px] px-2 sm:px-3 rounded-xl font-mono text-xs sm:text-sm font-semibold border transition-all select-none flex items-center justify-center ${
+    `min-h-[38px] sm:min-h-[44px] px-1 sm:px-3 rounded-lg sm:rounded-xl font-mono text-[11px] sm:text-sm font-semibold border transition-all select-none flex items-center justify-center ${
       flashKey === id
         ? 'bg-cyan-400/45 border-neon-cyan text-white scale-95 shadow-[0_0_18px_rgba(0,240,255,0.85)]'
         : 'bg-white/[0.06] border-cyan-300/30 text-white hover:bg-cyan-400/25 hover:border-cyan-200/70'
@@ -121,14 +130,14 @@ export function AirKeyboardOverlay() {
     <AnimatePresence>
       {keyboardOpen && (
         <motion.div
-          className="fixed bottom-24 sm:bottom-28 inset-x-0 z-[55] flex justify-center px-2 pointer-events-none"
+          className="fixed bottom-24 sm:bottom-28 inset-x-0 z-[55] flex justify-center px-1.5 sm:px-3 pointer-events-none"
           initial={{ opacity: 0, y: 24, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 24, scale: 0.96 }}
           transition={{ type: 'spring', stiffness: 360, damping: 30 }}
         >
           <div
-            className="pointer-events-auto rounded-2xl bg-slate-950/20 backdrop-blur-[3px] border border-cyan-400/30 w-[min(96vw,680px)] p-2.5 sm:p-3.5 flex flex-col gap-2 shadow-[0_0_32px_rgba(0,240,255,0.14)]"
+            className="pointer-events-auto rounded-2xl bg-slate-950/20 backdrop-blur-[3px] border border-cyan-400/30 w-[min(98vw,700px)] 2xl:w-[min(90vw,780px)] p-1.5 sm:p-3.5 flex flex-col gap-1 sm:gap-2 shadow-[0_0_32px_rgba(0,240,255,0.14)]"
             role="dialog"
             aria-label="Holographic Air Keyboard"
           >

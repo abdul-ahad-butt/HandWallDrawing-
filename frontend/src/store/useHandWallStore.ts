@@ -26,6 +26,14 @@ import {
   normalizedViewportToARWorld,
 } from '@/utils/arProjection'
 import { screenPxToCanonicalNormalized } from '@/vision/coordinateMapper'
+import {
+  buildProfileForTier,
+  detectDeviceProfile,
+  type DeviceProfile,
+  type PerfTier,
+  type PerfTierOverride,
+} from '@/lib/deviceProfiler'
+import type { AuthUser } from '@/lib/apiClient'
 
 // --- High-frequency mutable refs (never trigger React re-renders) ---
 export const liveRefs = {
@@ -107,9 +115,17 @@ export type ColorShapeType = 'circle' | 'square' | 'star' | 'heart'
 type HistoryEntry = { type: 'stroke'; item: Stroke3D } | { type: 'stamp'; item: TextStamp }
 
 interface HandWallState {
+  // Auth
+  authUser: AuthUser | null
+  authToken: string | null
+  authChecked: boolean
+
   // Modes & Engine
   viewMode: ViewMode
   trackingEngine: TrackingEngine
+  cameraFacing: 'user' | 'environment'
+  needsCameraTap: boolean
+  cameraRestartTrigger: number
   arInspectOrbit: boolean
   fistClearEnabled: boolean
   handLockState: HandLockState
@@ -121,6 +137,10 @@ interface HandWallState {
   lowLightActive: boolean
   browserCamActive: boolean
   browserCamError: string | null
+
+  // Hardware Performance Profile
+  deviceProfile: DeviceProfile
+  perfTierOverride: PerfTierOverride
 
   // Creative Tool Suite & Air Keyboard
   toolMode: ToolMode
@@ -178,6 +198,14 @@ interface HandWallState {
   loadedSessionId: string | number | null
 
   // Actions
+  setAuth: (user: AuthUser | null, token: string | null) => void
+  setAuthChecked: (checked: boolean) => void
+  logout: () => void
+  toggleCameraFacing: () => void
+  setNeedsCameraTap: (v: boolean) => void
+  requestCameraStart: () => void
+  setPerfTierOverride: (tier: PerfTierOverride) => void
+  downgradeAutoTier: () => PerfTier | null
   setViewMode: (mode: ViewMode) => void
   setTrackingEngine: (engine: TrackingEngine) => void
   toggleArInspectOrbit: () => void
@@ -334,11 +362,21 @@ function buildColorShapePxPoints(
 const isMobileViewport = () =>
   typeof window !== 'undefined' && window.innerWidth < 768
 
+const initialDeviceProfile = detectDeviceProfile('auto')
+
 export const useHandWallStore = create<HandWallState>()(
-  subscribeWithSelector((set) => ({
+  subscribeWithSelector((set, get) => ({
+    // Auth
+    authUser: null,
+    authToken: null,
+    authChecked: false,
+
     // AR Space is the default primary mode
     viewMode: 'ar',
     trackingEngine: 'browser_gpu',
+    cameraFacing: 'user',
+    needsCameraTap: false,
+    cameraRestartTrigger: 0,
     arInspectOrbit: false,
     fistClearEnabled: false,
     handLockState: 'WAITING_FOR_HAND',
@@ -346,10 +384,14 @@ export const useHandWallStore = create<HandWallState>()(
     hasDetectedHandOnce: false,
     arZoom: 1.0,
     studioZoom: 1.0,
-    gpuDelegate: 'GPU',
+    gpuDelegate: initialDeviceProfile.preferCpuDelegate ? 'CPU' : 'GPU',
     lowLightActive: false,
     browserCamActive: false,
     browserCamError: null,
+
+    // Hardware Performance Profile
+    deviceProfile: initialDeviceProfile,
+    perfTierOverride: 'auto',
 
     // Creative Tools & Air Keyboard
     toolMode: 'write',
@@ -377,7 +419,7 @@ export const useHandWallStore = create<HandWallState>()(
     bloomIntensity: DEFAULT_BLOOM_INTENSITY,
 
     // GPU Performance
-    lowPerfMode: false,
+    lowPerfMode: initialDeviceProfile.activeTier === 'low',
     cameraResetTrigger: 0,
 
     // Gesture & Calibration
@@ -407,6 +449,67 @@ export const useHandWallStore = create<HandWallState>()(
     loadedSessionId: null,
 
     // Actions
+    setAuth: (authUser, authToken) => set({ authUser, authToken }),
+    setAuthChecked: (authChecked) => set({ authChecked }),
+    logout: () =>
+      set({
+        authUser: null,
+        authToken: null,
+        strokes: [],
+        textStamps: [],
+        redoStack: [],
+        undoHistory: [],
+        redoHistory: [],
+        shatterBursts: [],
+        sessions: [],
+        loadedSessionId: null,
+        keyboardOpen: false,
+        browserCamActive: false,
+        needsCameraTap: false,
+      }),
+    toggleCameraFacing: () =>
+      set((s) => ({
+        cameraFacing: s.cameraFacing === 'user' ? 'environment' : 'user',
+        needsCameraTap: false,
+        cameraRestartTrigger: s.cameraRestartTrigger + 1,
+      })),
+    setNeedsCameraTap: (needsCameraTap) => set({ needsCameraTap }),
+    requestCameraStart: () =>
+      set((s) => ({
+        needsCameraTap: false,
+        browserCamError: null,
+        cameraRestartTrigger: s.cameraRestartTrigger + 1,
+      })),
+    setPerfTierOverride: (tier) => {
+      const current = get().deviceProfile
+      const next = buildProfileForTier(current, tier)
+      if (typeof document !== 'undefined') {
+        document.documentElement.setAttribute('data-perf-tier', next.activeTier)
+      }
+      set({
+        perfTierOverride: tier,
+        deviceProfile: next,
+        lowPerfMode: next.activeTier === 'low',
+      })
+    },
+    downgradeAutoTier: () => {
+      const s = get()
+      if (s.perfTierOverride !== 'auto') return null
+      const curTier = s.deviceProfile.activeTier
+      const nextTier: PerfTier | null =
+        curTier === 'high' ? 'medium' : curTier === 'medium' ? 'low' : null
+      if (!nextTier) return null
+      const next = buildProfileForTier(s.deviceProfile, nextTier)
+      if (typeof document !== 'undefined') {
+        document.documentElement.setAttribute('data-perf-tier', next.activeTier)
+      }
+      set({
+        perfTierOverride: 'auto',
+        deviceProfile: next,
+        lowPerfMode: next.activeTier === 'low',
+      })
+      return nextTier
+    },
     setViewMode: (viewMode) => set({ viewMode }),
     setTrackingEngine: (trackingEngine) => set({ trackingEngine }),
     toggleArInspectOrbit: () => set((s) => ({ arInspectOrbit: !s.arInspectOrbit })),

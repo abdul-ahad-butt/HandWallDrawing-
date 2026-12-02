@@ -61,7 +61,7 @@ html, body, #root {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
-/* ---- Glassmorphism with Cross-Browser Fallback ---- */
+/* ---- Glassmorphism with Cross-Browser & Low-Tier Fallbacks ---- */
 .glass-panel {
   background: rgba(12, 16, 28, 0.72);
   -webkit-backdrop-filter: blur(20px);
@@ -81,17 +81,34 @@ html, body, #root {
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .glass-panel,
   .glass-panel-sm {
-    background: rgba(12, 16, 28, 0.88);
+    background: rgba(12, 16, 28, 0.90);
   }
 }
 
-/* ---- Fluid Typography for Desktop / 4K / TV ---- */
+/* Disable heavy backdrop-filter blur on low-tier hardware/TVs for smooth frame pacing */
+html[data-perf-tier='low'] .glass-panel,
+html[data-perf-tier='low'] .glass-panel-sm {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background: rgba(10, 14, 24, 0.88);
+}
+
+/* ---- Fluid Typography for Mobile / Desktop / 4K / TV ---- */
 .hud-brand {
-  font-size: clamp(0.95rem, 1.1vw + 0.55rem, 1.35rem);
+  font-size: clamp(0.92rem, 1.1vw + 0.52rem, 1.35rem);
 }
 
 .hud-text {
-  font-size: clamp(0.72rem, 0.25vw + 0.66rem, 0.9rem);
+  font-size: clamp(0.70rem, 0.25vw + 0.65rem, 0.92rem);
+}
+
+/* ---- Keyboard & Smart TV Remote Focus Navigation ---- */
+button:focus-visible,
+[role="button"]:focus-visible,
+input:focus-visible {
+  outline: 2px solid #00F0FF;
+  outline-offset: 2px;
+  box-shadow: 0 0 14px rgba(0, 240, 255, 0.45);
 }
 
 /* ---- Neon glow utilities ---- */
@@ -128,7 +145,7 @@ html, body, #root {
   100% { background-position: 200% center; }
 }
 
-/* ---- Scrollbar (hidden for clean look) ---- */
+/* ---- Scrollbar (hidden for clean HUD look) ---- */
 ::-webkit-scrollbar { display: none; }
 * { scrollbar-width: none; }
 

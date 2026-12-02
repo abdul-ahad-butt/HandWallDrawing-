@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Wifi, WifiOff, BookOpen, Camera, Box, Sun, Cpu } from 'lucide-react'
+import { Wifi, WifiOff, BookOpen, Camera, Box, Sun, Cpu, SwitchCamera, LogOut } from 'lucide-react'
 import { useHandWallStore, liveRefs } from '@/store/useHandWallStore'
 import { GESTURE_LABELS, GESTURE_COLORS, type HandGestureState } from '@/types/handwall'
 
@@ -30,7 +30,11 @@ const STATE_DISPLAY: Record<
   },
 }
 
-export function TopStatusBar() {
+export function TopStatusBar({ onLogout }: { onLogout?: () => void }) {
+  const authUser = useHandWallStore((s) => s.authUser)
+  const deviceProfile = useHandWallStore((s) => s.deviceProfile)
+  const cameraFacing = useHandWallStore((s) => s.cameraFacing)
+  const toggleCameraFacing = useHandWallStore((s) => s.toggleCameraFacing)
   const wsConnected = useHandWallStore((s) => s.wsConnected)
   const wsLatency = useHandWallStore((s) => s.wsLatency)
   const wsFps = useHandWallStore((s) => s.wsFps)
@@ -49,7 +53,14 @@ export function TopStatusBar() {
   const holdProgress = useHandWallStore((s) => s.holdProgress)
   const gestureState = useHandWallStore((s) => s.gestureState)
   const keyboardOpen = useHandWallStore((s) => s.keyboardOpen)
+  const showGestureGuide = useHandWallStore((s) => s.showGestureGuide)
+  const setDrawerTab = useHandWallStore((s) => s.setDrawerTab)
   const toggleGestureGuide = useHandWallStore((s) => s.toggleGestureGuide)
+
+  const openPerformanceTab = () => {
+    setDrawerTab('calibration')
+    if (!showGestureGuide) toggleGestureGuide()
+  }
 
   const [browserFps, setBrowserFps] = useState(0)
 
@@ -76,7 +87,7 @@ export function TopStatusBar() {
   return (
     <div className="fixed safe-top inset-x-0 z-50 flex justify-center px-2 sm:px-4 pointer-events-none">
       <motion.div
-        className="pointer-events-auto max-w-full"
+        className="pointer-events-auto max-w-[calc(100vw-12px)]"
         initial={{ y: -60, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
         transition={{ type: 'spring', stiffness: 300, damping: 30, delay: 0.2 }}
@@ -224,13 +235,71 @@ export function TopStatusBar() {
             type="button"
             data-hand-clickable="true"
             onClick={toggleGestureGuide}
-            className="flex items-center justify-center gap-1.5 min-w-[36px] min-h-[36px] sm:min-h-[30px] sm:px-2.5 sm:py-1 rounded-lg text-xs text-muted-slate hover:text-primary-text hover:bg-white/5 transition-colors shrink-0"
+            className="flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[30px] sm:px-2 sm:py-1 rounded-lg text-xs text-muted-slate hover:text-primary-text hover:bg-white/5 transition-colors shrink-0"
             aria-label="Open Gesture Guide and Saved Canvases"
-            title="Gestures, Calibration & Vault"
+            title="Gestures, Performance & Vault"
           >
             <BookOpen size={15} />
-            <span className="hidden md:inline font-sans font-medium hud-text">Guide &amp; Vault</span>
+            <span className="hidden lg:inline font-sans font-medium hud-text">Guide &amp; Vault</span>
           </button>
+
+          {/* Subtle Performance Tier indicator */}
+          <button
+            type="button"
+            data-hand-clickable="true"
+            onClick={openPerformanceTab}
+            className={`hidden sm:flex items-center px-2 py-0.5 rounded-md font-mono text-[10px] font-semibold border transition-colors shrink-0 ${
+              deviceProfile.activeTier === 'low'
+                ? 'border-amber-400/35 bg-amber-500/10 text-amber-300'
+                : deviceProfile.activeTier === 'high'
+                  ? 'border-neon-cyan/35 bg-cyan-500/10 text-neon-cyan'
+                  : 'border-white/15 bg-white/5 text-slate-300'
+            }`}
+            title={`Performance Tier: ${deviceProfile.activeTier.toUpperCase()} (${deviceProfile.deviceClass})`}
+          >
+            {deviceProfile.activeTier === 'medium'
+              ? 'MED'
+              : deviceProfile.activeTier.toUpperCase()}
+          </button>
+
+          {/* Mobile / Tablet Front-Rear Camera Flip */}
+          {deviceProfile.isTouch && isBrowserEngine && camReady && (
+            <button
+              type="button"
+              data-hand-clickable="true"
+              onClick={toggleCameraFacing}
+              aria-label={`Switch Camera (Currently ${cameraFacing === 'user' ? 'Front' : 'Rear'})`}
+              title="Flip Front/Rear Camera"
+              className="flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[34px] sm:min-h-[32px] rounded-lg text-muted-slate hover:text-neon-cyan hover:bg-white/5 transition-colors shrink-0"
+            >
+              <SwitchCamera size={15} />
+            </button>
+          )}
+
+          {/* Authenticated Username & Sign Out */}
+          {authUser && onLogout && (
+            <>
+              <div className="w-px h-4 bg-white/10 shrink-0" />
+              <div className="flex items-center gap-1 shrink-0">
+                <span
+                  className="hidden xl:inline font-mono text-[11px] text-slate-300 max-w-[96px] truncate"
+                  title={`Signed in as ${authUser.username}`}
+                >
+                  @{authUser.username}
+                </span>
+                <button
+                  type="button"
+                  data-hand-clickable="true"
+                  onClick={onLogout}
+                  aria-label="Sign Out"
+                  title={`Sign Out (@${authUser.username})`}
+                  className="flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[30px] sm:px-2 rounded-lg text-muted-slate hover:text-red-300 hover:bg-red-500/10 transition-colors shrink-0"
+                >
+                  <LogOut size={14} />
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </motion.div>
     </div>

@@ -362,7 +362,14 @@ export function HandWallScene({ glRef }: HandWallSceneProps) {
   const viewMode = useHandWallStore((s) => s.viewMode)
   const lowPerfMode = useHandWallStore((s) => s.lowPerfMode)
   const setLowPerfMode = useHandWallStore((s) => s.setLowPerfMode)
-  const [dpr, setDpr] = useState(1.25)
+  const deviceProfile = useHandWallStore((s) => s.deviceProfile)
+  const [dpr, setDpr] = useState(() => deviceProfile.studioMaxDpr)
+
+  const clampedDpr = Math.min(dpr, deviceProfile.studioMaxDpr)
+
+  useEffect(() => {
+    setDpr(deviceProfile.studioMaxDpr)
+  }, [deviceProfile.studioMaxDpr])
 
   useEffect(() => {
     return () => {
@@ -386,11 +393,11 @@ export function HandWallScene({ glRef }: HandWallSceneProps) {
         zIndex: 10,
         mixBlendMode: viewMode === 'ar' ? 'screen' : 'normal',
       }}
-      dpr={dpr}
+      dpr={clampedDpr}
       camera={{ position: [0, 0, 5], fov: 45, near: 0.01, far: 200 }}
       gl={{
-        antialias: true,
-        powerPreference: 'high-performance',
+        antialias: deviceProfile.activeTier !== 'low',
+        powerPreference: deviceProfile.activeTier === 'low' ? 'low-power' : 'high-performance',
         preserveDrawingBuffer: true,
         alpha: false,
         toneMapping: THREE.ACESFilmicToneMapping,
@@ -405,8 +412,8 @@ export function HandWallScene({ glRef }: HandWallSceneProps) {
       <PerformanceMonitor
         bounds={() => [35, 60]}
         onIncline={() => {
-          setDpr((prev) => Math.min(2, +(prev + 0.25).toFixed(2)))
-          setLowPerfMode(false)
+          setDpr((prev) => Math.min(deviceProfile.studioMaxDpr, +(prev + 0.25).toFixed(2)))
+          setLowPerfMode(deviceProfile.activeTier === 'low')
         }}
         onDecline={() => {
           setDpr(1)
@@ -428,15 +435,17 @@ export function HandWallScene({ glRef }: HandWallSceneProps) {
       <CameraRig />
       <PointerAndTouchController />
 
-      <EffectComposer multisampling={0}>
-        <Bloom
-          mipmapBlur
-          luminanceThreshold={0.28}
-          luminanceSmoothing={0.4}
-          intensity={lowPerfMode ? Math.min(0.65, bloomIntensity * 0.55) : bloomIntensity}
-          radius={0.38}
-        />
-      </EffectComposer>
+      {deviceProfile.studioEnableBloom && (
+        <EffectComposer multisampling={0}>
+          <Bloom
+            mipmapBlur
+            luminanceThreshold={0.28}
+            luminanceSmoothing={0.4}
+            intensity={lowPerfMode ? Math.min(0.65, bloomIntensity * 0.55) : bloomIntensity}
+            radius={0.38}
+          />
+        </EffectComposer>
+      )}
     </Canvas>
   )
 }

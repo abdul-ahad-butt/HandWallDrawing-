@@ -57,13 +57,14 @@ const RING_TIP = 16
 const PINKY_PIP = 18
 const PINKY_TIP = 20
 
-const MAX_JUMP_NORM = 0.18 // Brisk stroke protection without splitting smooth circles/letters
-const NO_HAND_DEBOUNCE_MS = 800 // Generous absence debounce so brief dim-light dips never reset tracking
-const MID_STROKE_OCCLUSION_MS = 240 // Mid-stroke continuity buffer during fast drawing
-const PINCH_ENTER_RATIO = 0.22 // Tight intentional "pencil-grab" pinch (thumb + index tips touching)
+const MAX_JUMP_NORM = 0.18 // Brisk stroke guard without splitting circles/letters
+const NO_HAND_DEBOUNCE_MS = 800 // Generous dim-light dropout debounce
+const MID_STROKE_OCCLUSION_MS = 240 // Mid-stroke continuity buffer
+const PINCH_ENTER_RATIO = 0.22 // Tight intentional "pencil-grab" pinch
 const PINCH_EXIT_RATIO = 0.32 // Clean hysteresis exit
-const PINCH_MAX_DY = 0.055 // Thumb & index tips must be near the same vertical height
-const WRITE_MIN_PINCH_RATIO = 0.24 // Pointing a single finger toward camera won't hijack into Cursor Pinch
+const PINCH_MAX_DY = 0.055 // Thumb & index tips must touch near same vertical height
+const WRITE_MIN_PINCH_RATIO = 0.24 // Pointing finger won't falsely trigger Cursor Pinch
+const EMPTY_LANDMARKS: LandmarkPoint[] = []
 
 function dist2d(a: LandmarkPoint, b: LandmarkPoint): number {
   return Math.hypot(a.x - b.x, a.y - b.y)
@@ -94,6 +95,8 @@ export interface ARGestureFrameResult {
   tipMirrored: LandmarkPoint | null
   pinchCursorMirrored: LandmarkPoint | null
   spikeRejected: boolean
+  twoHandZoomActive: boolean
+  twoHandZoomDelta: number
 }
 
 export interface ARGestureOptions {
@@ -101,14 +104,17 @@ export interface ARGestureOptions {
   orbitEnabled: boolean
   fistClearEnabled: boolean
   pinchThreshold: number
+  mirrorX?: boolean
+  numHands?: 1 | 2
+  minInferenceIntervalMs?: number
 }
 
 /**
- * Strict 4-State AR/3D Gesture State Machine:
- *  - NO_HAND (> 400ms absence)
- *  - HAND_DETECTED_IDLE (fist, closed hand, open palm, or 2+ fingers up — drawing strictly OFF)
- *  - DRAWING_SINGLE_FINGER (index clearly extended, middle curled, not pinching — 180ms occlusion grace)
- *  - CURSOR_PINCH (thumb + index pinch < 0.36, hysteresis exit > 0.48 — controls UI buttons & sliders)
+ * Zero-GC Strict 4-State AR/3D Gesture State Machine (+ optional 2-hand pinch-spread zoom):
+ *  - NO_HAND (> 800ms absence)
+ *  - HAND_DETECTED_IDLE (fist, closed hand, open palm, or 2+ fingers — drawing strictly OFF)
+ *  - DRAWING_SINGLE_FINGER (Rule A: index up & middle curled — 240ms occlusion grace)
+ *  - CURSOR_PINCH (Rule B: intentional tight pencil-grab pinch < 0.22 at same height)
  */
 export class ARHandGestureProcessor {
   private currentState: HandGestureState = 'NO_HAND'
@@ -121,9 +127,16 @@ export class ARHandGestureProcessor {
     false,
   ]
   private isPinching = false
+  private prevTwoHandSpan: number | null = null
 
-  private prevTipMirrored: LandmarkPoint | null = null
-  private prevCursorMirrored: LandmarkPoint | null = null
+  private prevTipMirrored: LandmarkPoint = { x: 0, y: 0, z: 0 }
+  private hasPrevTip = false
+  private prevCursorMirrored: LandmarkPoint = { x: 0, y: 0, z: 0 }
+  private hasPrevCursor = false
+
+  // Pre-allocated zero-GC landmark & cursor output buffers
+  private smoothedBuf: LandmarkPoint[] = Array.from({ length: 21 }, () => ({ x: 0, y: 0, z: 0 }))
+  private pinchCursorBuf: LandmarkPoint = { x: 0, y: 0, z: 0 }
 
   private filters: OneEuroFilter3D[] = Array.from(
     { length: 21 },
@@ -140,18 +153,24 @@ export class ARHandGestureProcessor {
   reset() {
     this.currentState = 'NO_HAND'
     this.lastHandSeenMs = null
-    this.fingerStates = [false, false, false, false, false]
+    this.fingerStates[0] = false
+    this.fingerStates[1] = false
+    this.fingerStates[2] = false
+    this.fingerStates[3] = false
+    this.fingerStates[4] = false
     this.isPinching = false
-    this.prevTipMirrored = null
-    this.prevCursorMirrored = null
+    this.prevTwoHandSpan = null
+    this.hasPrevTip = false
+    this.hasPrevCursor = false
     for (const f of this.filters) f.reset()
     this.cursorFilter.reset()
   }
 
   processNoHand(nowMs = performance.now()): ARGestureFrameResult {
+    this.prevTwoHandSpan = null
     const gap = this.lastHandSeenMs !== null ? nowMs - this.lastHandSeenMs : Infinity
 
-    // 180ms mid-stroke occlusion grace so momentary dips don't chop letters
+    // 240ms mid-stroke occlusion grace so momentary dips don't chop letters
     if (this.currentState === 'DRAWING_SINGLE_FINGER' && gap < MID_STROKE_OCCLUSION_MS) {
       return {
         gestureState: 'DRAWING_SINGLE_FINGER',
@@ -162,14 +181,16 @@ export class ARHandGestureProcessor {
         triggerEvent: null,
         fingerStates: [...this.fingerStates],
         pinchRatio: 1.0,
-        landmarksMirrored: [],
-        tipMirrored: this.prevTipMirrored,
+        landmarksMirrored: EMPTY_LANDMARKS,
+        tipMirrored: this.hasPrevTip ? this.prevTipMirrored : null,
         pinchCursorMirrored: null,
         spikeRejected: false,
+        twoHandZoomActive: false,
+        twoHandZoomDelta: 0,
       }
     }
 
-    // 400ms total absence debounce before emitting NO_HAND ("Show Hand")
+    // 800ms absence debounce before emitting NO_HAND ("Show Hand")
     if (this.currentState !== 'NO_HAND' && gap < NO_HAND_DEBOUNCE_MS) {
       this.currentState = 'HAND_DETECTED_IDLE'
       return {
@@ -181,19 +202,25 @@ export class ARHandGestureProcessor {
         triggerEvent: null,
         fingerStates: [...this.fingerStates],
         pinchRatio: 1.0,
-        landmarksMirrored: [],
-        tipMirrored: this.prevTipMirrored,
-        pinchCursorMirrored: this.prevCursorMirrored,
+        landmarksMirrored: EMPTY_LANDMARKS,
+        tipMirrored: this.hasPrevTip ? this.prevTipMirrored : null,
+        pinchCursorMirrored: this.hasPrevCursor ? this.prevCursorMirrored : null,
         spikeRejected: false,
+        twoHandZoomActive: false,
+        twoHandZoomDelta: 0,
       }
     }
 
     this.currentState = 'NO_HAND'
     this.lastHandSeenMs = null
     this.isPinching = false
-    this.prevTipMirrored = null
-    this.prevCursorMirrored = null
-    this.fingerStates = [false, false, false, false, false]
+    this.hasPrevTip = false
+    this.hasPrevCursor = false
+    this.fingerStates[0] = false
+    this.fingerStates[1] = false
+    this.fingerStates[2] = false
+    this.fingerStates[3] = false
+    this.fingerStates[4] = false
 
     return {
       gestureState: 'NO_HAND',
@@ -204,10 +231,12 @@ export class ARHandGestureProcessor {
       triggerEvent: null,
       fingerStates: [false, false, false, false, false],
       pinchRatio: 1.0,
-      landmarksMirrored: [],
+      landmarksMirrored: EMPTY_LANDMARKS,
       tipMirrored: null,
       pinchCursorMirrored: null,
       spikeRejected: false,
+      twoHandZoomActive: false,
+      twoHandZoomDelta: 0,
     }
   }
 
@@ -216,7 +245,9 @@ export class ARHandGestureProcessor {
     rawConfidence: number,
     nowMs: number,
     opts: ARGestureOptions,
-    alreadyMirrored = false
+    alreadyMirrored = false,
+    secondaryLandmarks?: LandmarkPoint[] | null,
+    secondaryConfidence = 0
   ): ARGestureFrameResult {
     if (!rawLandmarks || rawLandmarks.length < 21 || rawConfidence < 0.42) {
       return this.processNoHand(nowMs)
@@ -224,17 +255,22 @@ export class ARHandGestureProcessor {
 
     this.lastHandSeenMs = nowMs
     const tsSec = nowMs / 1000.0
+    const shouldMirror = !alreadyMirrored && opts.mirrorX !== false
 
-    const smoothed: LandmarkPoint[] = rawLandmarks.map((lm, i) => {
-      const mx = alreadyMirrored ? lm.x : 1.0 - lm.x
+    for (let i = 0; i < 21; i++) {
+      const lm = rawLandmarks[i]
+      const mx = shouldMirror ? 1.0 - lm.x : lm.x
       const [fx, fy, fz] = this.filters[i].filter(mx, lm.y, lm.z, tsSec)
-      return { x: fx, y: fy, z: fz }
-    })
+      const dst = this.smoothedBuf[i]
+      dst.x = fx
+      dst.y = fy
+      dst.z = fz
+    }
 
+    const smoothed = this.smoothedBuf
     const wrist = smoothed[WRIST]
     const palmScale = Math.max(dist2d(wrist, smoothed[MIDDLE_MCP]), 0.04)
 
-    // Pinch vs Single-Finger posture checks with Rule A / Rule B / Rule C separation
     const thumbTip = smoothed[THUMB_TIP]
     const indexTip = smoothed[INDEX_TIP]
     const indexPip = smoothed[INDEX_PIP]
@@ -245,8 +281,13 @@ export class ARHandGestureProcessor {
     const rawMidY = (thumbTip.y + indexTip.y) * 0.5
     const rawMidZ = (thumbTip.z + indexTip.z) * 0.5
     const [cx, cy, cz] = this.cursorFilter.filter(rawMidX, rawMidY, rawMidZ, tsSec)
-    const pinchCursorMirrored: LandmarkPoint = { x: cx, y: cy, z: cz }
-    this.prevCursorMirrored = pinchCursorMirrored
+    this.pinchCursorBuf.x = cx
+    this.pinchCursorBuf.y = cy
+    this.pinchCursorBuf.z = cz
+    this.prevCursorMirrored.x = cx
+    this.prevCursorMirrored.y = cy
+    this.prevCursorMirrored.z = cz
+    this.hasPrevCursor = true
 
     const idxDistTip = dist2d(wrist, indexTip)
     const idxDistPip = dist2d(wrist, indexPip)
@@ -258,10 +299,7 @@ export class ARHandGestureProcessor {
     const pnkExtended = dist2d(wrist, smoothed[PINKY_TIP]) > dist2d(wrist, smoothed[PINKY_PIP]) * 1.12
     const thumbExtended = dist2d(wrist, thumbTip) > palmScale * 1.05
 
-    // Rule A: Index pointing straight up (never hijacked by foreshortened thumb pinch)
-    const indexUp =
-      indexTip.y < indexPip.y - 0.035 &&
-      idxDistTip > idxDistPip * 1.12
+    const indexUp = indexTip.y < indexPip.y - 0.035 && idxDistTip > idxDistPip * 1.12
     const indexExtended = indexUp || (idxDistTip > idxDistPip * 1.15 && idxPipAngle > 138.0)
     const middleCurled = midDistTip < midDistPip * 1.12
     const middleExtended = midDistTip > midDistPip * 1.14
@@ -270,9 +308,76 @@ export class ARHandGestureProcessor {
       (indexExtended && rngExtended) ||
       (indexExtended && pnkExtended) ||
       (middleExtended && rngExtended)
-    this.fingerStates = [thumbExtended, indexExtended, middleExtended, rngExtended, pnkExtended]
 
-    // Rule B: Intentional thumb + index tips touching at same height (and NOT index pointing straight up)
+    this.fingerStates[0] = thumbExtended
+    this.fingerStates[1] = indexExtended
+    this.fingerStates[2] = middleExtended
+    this.fingerStates[3] = rngExtended
+    this.fingerStates[4] = pnkExtended
+
+    // Optional 2-Hand Pinch-Spread Zoom on Medium / High devices
+    let twoHandZoomActive = false
+    let twoHandZoomDelta = 0
+    if (
+      (opts.numHands ?? 1) >= 2 &&
+      secondaryLandmarks &&
+      secondaryLandmarks.length >= 21 &&
+      secondaryConfidence >= 0.42
+    ) {
+      const sWrist = secondaryLandmarks[WRIST]
+      const sMidMcp = secondaryLandmarks[MIDDLE_MCP]
+      const sPalm = Math.max(
+        Math.hypot(sMidMcp.x - sWrist.x, sMidMcp.y - sWrist.y),
+        0.04
+      )
+      const sThumb = secondaryLandmarks[THUMB_TIP]
+      const sIdx = secondaryLandmarks[INDEX_TIP]
+      const sPinchRatio = Math.hypot(sThumb.x - sIdx.x, sThumb.y - sIdx.y) / sPalm
+      const h0Pinching = pinchRatio < 0.28 && Math.abs(thumbTip.y - indexTip.y) < 0.075
+      const h1Pinching = sPinchRatio < 0.28 && Math.abs(sThumb.y - sIdx.y) < 0.075
+
+      if (h0Pinching && h1Pinching) {
+        twoHandZoomActive = true
+        const h1MidXRaw = (sThumb.x + sIdx.x) * 0.5
+        const h1MidX = shouldMirror ? 1.0 - h1MidXRaw : h1MidXRaw
+        const h1MidY = (sThumb.y + sIdx.y) * 0.5
+        const span = Math.hypot(h1MidX - cx, h1MidY - cy)
+        if (this.prevTwoHandSpan !== null) {
+          const rawDelta = span - this.prevTwoHandSpan
+          if (Math.abs(rawDelta) > 0.003) {
+            twoHandZoomDelta = rawDelta * 3.0
+          }
+        }
+        this.prevTwoHandSpan = span
+      } else {
+        this.prevTwoHandSpan = null
+      }
+    } else {
+      this.prevTwoHandSpan = null
+    }
+
+    if (twoHandZoomActive) {
+      this.isPinching = false
+      this.currentState = 'HAND_DETECTED_IDLE'
+      return {
+        gestureState: 'HAND_DETECTED_IDLE',
+        lockState: 'HAND_READY',
+        gesture: 'ZOOM_3D',
+        confidence: rawConfidence,
+        holdProgress: 0,
+        triggerEvent: null,
+        fingerStates: [...this.fingerStates],
+        pinchRatio,
+        landmarksMirrored: smoothed,
+        tipMirrored: this.hasPrevTip ? this.prevTipMirrored : indexTip,
+        pinchCursorMirrored: this.pinchCursorBuf,
+        spikeRejected: false,
+        twoHandZoomActive: true,
+        twoHandZoomDelta,
+      }
+    }
+
+    // Rule B: Intentional tight thumb + index pinch at same height (and NOT vertical pointing finger)
     const enterPinch = Math.min(PINCH_ENTER_RATIO, opts.pinchThreshold || PINCH_ENTER_RATIO)
     const exitPinch = Math.max(PINCH_EXIT_RATIO, enterPinch + 0.1)
     const tipHeightDiff = Math.abs(thumbTip.y - indexTip.y)
@@ -280,8 +385,9 @@ export class ARHandGestureProcessor {
     const canKeepPinch =
       this.isPinching && !indexUp && pinchRatio <= exitPinch && tipHeightDiff < PINCH_MAX_DY + 0.025
 
-    // Rule A overrides Rule B whenever single index finger is clearly pointing up
-    const singleFingerRuleA = indexUp && middleCurled && !rngExtended && pinchRatio > WRITE_MIN_PINCH_RATIO
+    // Rule A: Single vertical index pointing wins over foreshortened thumb distance
+    const singleFingerRuleA =
+      indexUp && middleCurled && !rngExtended && pinchRatio > WRITE_MIN_PINCH_RATIO
     const singleFingerHorizontal =
       !singleFingerRuleA &&
       !canStartPinch &&
@@ -291,21 +397,24 @@ export class ARHandGestureProcessor {
       !twoPlusFingersUp &&
       pinchRatio > 0.3
 
-    // Jump-spike guard while writing
     let spikeRejected = false
-    if (this.prevTipMirrored && this.currentState === 'DRAWING_SINGLE_FINGER') {
-      const jump = Math.hypot(indexTip.x - this.prevTipMirrored.x, indexTip.y - this.prevTipMirrored.y)
+    if (this.hasPrevTip && this.currentState === 'DRAWING_SINGLE_FINGER') {
+      const jump = Math.hypot(
+        indexTip.x - this.prevTipMirrored.x,
+        indexTip.y - this.prevTipMirrored.y
+      )
       if (jump > MAX_JUMP_NORM) {
         spikeRejected = true
       }
     }
     if (!spikeRejected) {
-      this.prevTipMirrored = indexTip
+      this.prevTipMirrored.x = indexTip.x
+      this.prevTipMirrored.y = indexTip.y
+      this.prevTipMirrored.z = indexTip.z
+      this.hasPrevTip = true
     }
 
-    // Mutually exclusive 4-state decision (Rule A -> Rule B -> Rule C)
     let nextState: HandGestureState = 'HAND_DETECTED_IDLE'
-
     if (singleFingerRuleA) {
       this.isPinching = false
       nextState = spikeRejected ? 'HAND_DETECTED_IDLE' : 'DRAWING_SINGLE_FINGER'
@@ -316,16 +425,14 @@ export class ARHandGestureProcessor {
       this.isPinching = false
       nextState = spikeRejected ? 'HAND_DETECTED_IDLE' : 'DRAWING_SINGLE_FINGER'
     } else {
-      // Rule C: Closed fist or 2+ fingers extended -> strictly HAND_DETECTED_IDLE
+      // Rule C: Closed fist or 2+ fingers up -> strictly HAND_DETECTED_IDLE
       this.isPinching = false
       nextState = 'HAND_DETECTED_IDLE'
     }
 
     this.currentState = nextState
 
-    const gesture: GestureType =
-      nextState === 'DRAWING_SINGLE_FINGER' ? 'DRAW_3D' : 'HOVER'
-
+    const gesture: GestureType = nextState === 'DRAWING_SINGLE_FINGER' ? 'DRAW_3D' : 'HOVER'
     const lockState: HandLockState =
       nextState === 'DRAWING_SINGLE_FINGER' ? 'WRITING' : 'HAND_READY'
 
@@ -340,10 +447,22 @@ export class ARHandGestureProcessor {
       pinchRatio,
       landmarksMirrored: smoothed,
       tipMirrored: indexTip,
-      pinchCursorMirrored,
+      pinchCursorMirrored: this.pinchCursorBuf,
       spikeRejected,
+      twoHandZoomActive: false,
+      twoHandZoomDelta: 0,
     }
   }
+}
+
+export interface BrowserStartConfig {
+  cameraWidth: number
+  cameraHeight: number
+  cameraFps: number
+  numHands: 1 | 2
+  preferCpuDelegate: boolean
+  facingMode: 'user' | 'environment'
+  minInferenceIntervalMs: number
 }
 
 export interface BrowserTrackerCallbacks {
@@ -355,23 +474,26 @@ export interface BrowserTrackerCallbacks {
   ) => void
   onFallbackToBackend: (reason: string) => void
   onCameraStreamReady?: (stream: MediaStream) => void
-  onCameraError?: (reason: string) => void
+  onCameraError?: (reason: string, needsUserGesture?: boolean) => void
 }
 
 /**
- * Zero-copy hardware-accelerated Browser GPU HandLandmarker pipeline:
- *  - Opens 16:9 widescreen stream (960x540 / 640x360) for wide uncropped FOV + fast dim-light exposure
- *  - Resets hardware UVC camera zoom to capabilities.zoom.min when supported
- *  - Feeds live <video> directly into detectForVideo() with 0.42 dim-light confidence thresholds
+ * Adaptive Hardware-Aware Browser HandLandmarker Pipeline:
+ *  - Tailors camera resolution, FPS, and numHands (1 or 2) from deviceProfiler
+ *  - Handles iOS Safari playsInline / webkit-playsinline + user-gesture recovery
+ *  - Auto-falls back GPU -> CPU on Safari / Firefox / budget mobile drivers
+ *  - Supports mirrored front ('user') and unmirrored rear ('environment') camera feeds
  */
 export class BrowserHandTracker {
   private landmarker: HandLandmarker | null = null
   private delegate: 'GPU' | 'CPU' = 'GPU'
+  private configuredNumHands: 1 | 2 = 1
   private video: HTMLVideoElement | null = null
   private stream: MediaStream | null = null
   private rafId: number | null = null
   private running = false
   private lastVideoTime = -1
+  private lastInferenceMs = 0
   private fps = 0
   private lastFpsTs: number | null = null
 
@@ -399,8 +521,25 @@ export class BrowserHandTracker {
     }
   }
 
-  async initLandmarker(): Promise<'GPU' | 'CPU'> {
-    if (this.landmarker) return this.delegate
+  async initLandmarker(numHands: 1 | 2, preferCpuDelegate: boolean): Promise<'GPU' | 'CPU'> {
+    if (this.landmarker) {
+      if (this.configuredNumHands !== numHands) {
+        try {
+          await this.landmarker.setOptions({ numHands })
+          this.configuredNumHands = numHands
+        } catch {
+          // recreate if runtime doesn't support live numHands switch
+          try {
+            this.landmarker.close()
+          } catch {
+            // ignore
+          }
+          this.landmarker = null
+        }
+      }
+      if (this.landmarker) return this.delegate
+    }
+
     installMediaPipeLogFilter()
 
     let vision
@@ -414,30 +553,35 @@ export class BrowserHandTracker {
 
     const commonOpts = {
       runningMode: 'VIDEO' as const,
-      numHands: 1,
+      numHands,
       minHandDetectionConfidence: 0.42,
       minHandPresenceConfidence: 0.42,
       minTrackingConfidence: 0.42,
     }
 
-    try {
-      this.landmarker = await HandLandmarker.createFromOptions(vision, {
-        baseOptions: { modelAssetPath: MODEL_URL, delegate: 'GPU' },
-        ...commonOpts,
-      })
-      this.delegate = 'GPU'
-    } catch {
-      this.landmarker = await HandLandmarker.createFromOptions(vision, {
-        baseOptions: { modelAssetPath: MODEL_URL, delegate: 'CPU' },
-        ...commonOpts,
-      })
-      this.delegate = 'CPU'
+    const order: ReadonlyArray<'GPU' | 'CPU'> = preferCpuDelegate ? ['CPU', 'GPU'] : ['GPU', 'CPU']
+    let lastErr: unknown = null
+
+    for (const candidate of order) {
+      try {
+        this.landmarker = await HandLandmarker.createFromOptions(vision, {
+          baseOptions: { modelAssetPath: MODEL_URL, delegate: candidate },
+          ...commonOpts,
+        })
+        this.delegate = candidate
+        this.configuredNumHands = numHands
+        return this.delegate
+      } catch (err) {
+        lastErr = err
+      }
     }
-    return this.delegate
+
+    throw lastErr instanceof Error ? lastErr : new Error('HandLandmarker initialization failed')
   }
 
   async start(
     videoEl: HTMLVideoElement,
+    config: BrowserStartConfig,
     getOptions: () => ARGestureOptions & { lowLightBoostEnabled: boolean },
     callbacks: BrowserTrackerCallbacks
   ) {
@@ -445,8 +589,13 @@ export class BrowserHandTracker {
     this.video = videoEl
     this.running = true
 
+    videoEl.setAttribute('playsinline', 'true')
+    videoEl.setAttribute('webkit-playsinline', 'true')
+    videoEl.muted = true
+
     if (!navigator.mediaDevices?.getUserMedia) {
-      callbacks.onCameraError?.('Camera API unavailable')
+      this.running = false
+      callbacks.onCameraError?.('Camera API unavailable', false)
       callbacks.onFallbackToBackend('getUserMedia unavailable')
       return
     }
@@ -455,31 +604,41 @@ export class BrowserHandTracker {
       try {
         this.stream = await navigator.mediaDevices.getUserMedia({
           video: {
-            facingMode: 'user',
-            width: { ideal: 960 },
-            height: { ideal: 540 },
-            aspectRatio: { ideal: 16 / 9 },
-            frameRate: { ideal: 30, max: 60 },
+            facingMode: { ideal: config.facingMode },
+            width: { ideal: config.cameraWidth },
+            height: { ideal: config.cameraHeight },
+            frameRate: { ideal: config.cameraFps, max: 60 },
           },
           audio: false,
         })
       } catch {
-        this.stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: 'user',
-            width: { ideal: 640 },
-            height: { ideal: 360 },
-            frameRate: { ideal: 30 },
-          },
-          audio: false,
-        })
+        try {
+          this.stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: config.facingMode,
+              width: { ideal: 320 },
+              height: { ideal: 240 },
+            },
+            audio: false,
+          })
+        } catch {
+          this.stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          })
+        }
       }
 
-      // Attempt hardware UVC wide-angle zoom reset if driver supports zoom capability
+      if (!this.running) {
+        this.stream?.getTracks().forEach((t) => t.stop())
+        this.stream = null
+        return
+      }
+
       const track = this.stream.getVideoTracks()[0]
-      const caps = track?.getCapabilities?.() as (MediaTrackCapabilities & {
-        zoom?: { min?: number; max?: number }
-      }) | undefined
+      const caps = track?.getCapabilities?.() as
+        | (MediaTrackCapabilities & { zoom?: { min?: number; max?: number } })
+        | undefined
       if (track && caps?.zoom?.min !== undefined && caps?.zoom?.max !== undefined) {
         this.hwZoomMin = caps.zoom.min
         this.hwZoomMax = caps.zoom.max
@@ -496,13 +655,16 @@ export class BrowserHandTracker {
       callbacks.onCameraStreamReady?.(this.stream)
     } catch (err) {
       this.running = false
+      const errName = err instanceof DOMException ? err.name : ''
       const msg = err instanceof Error ? err.message : 'Camera permission denied'
-      callbacks.onCameraError?.(msg)
+      const needsGesture =
+        errName === 'NotAllowedError' || /user gesture|not allowed|permission/i.test(msg)
+      callbacks.onCameraError?.(msg, needsGesture)
       return
     }
 
     try {
-      await this.initLandmarker()
+      await this.initLandmarker(config.numHands, config.preferCpuDelegate)
     } catch (err) {
       callbacks.onFallbackToBackend(
         err instanceof Error ? err.message : 'HandLandmarker load failed'
@@ -514,9 +676,18 @@ export class BrowserHandTracker {
       if (!this.running || !this.video || !this.landmarker) return
 
       const v = this.video
-      if (v.readyState >= 2 && v.videoWidth > 0 && v.currentTime !== this.lastVideoTime) {
+      const nowMs = performance.now()
+      const opts = getOptions()
+      const minInterval = opts.minInferenceIntervalMs ?? config.minInferenceIntervalMs
+
+      if (
+        v.readyState >= 2 &&
+        v.videoWidth > 0 &&
+        v.currentTime !== this.lastVideoTime &&
+        (minInterval <= 0 || nowMs - this.lastInferenceMs >= minInterval)
+      ) {
         this.lastVideoTime = v.currentTime
-        const nowMs = performance.now()
+        this.lastInferenceMs = nowMs
 
         if (this.lastFpsTs !== null) {
           const dt = (nowMs - this.lastFpsTs) / 1000.0
@@ -527,13 +698,22 @@ export class BrowserHandTracker {
         }
         this.lastFpsTs = nowMs
 
-        const opts = getOptions()
         const result = this.landmarker.detectForVideo(v, nowMs)
         const handLms = result.landmarks?.[0]
         const score = result.handedness?.[0]?.[0]?.score ?? 0.9
+        const secondLms = result.landmarks?.[1] ?? null
+        const secondScore = result.handedness?.[1]?.[0]?.score ?? 0.9
 
         const frameRes = handLms
-          ? this.processor.processHand(handLms, score, nowMs, opts, false)
+          ? this.processor.processHand(
+              handLms,
+              score,
+              nowMs,
+              opts,
+              false,
+              secondLms,
+              secondScore
+            )
           : this.processor.processNoHand(nowMs)
 
         callbacks.onFrameResult(frameRes, this.fps, opts.lowLightBoostEnabled, this.delegate)
@@ -552,6 +732,7 @@ export class BrowserHandTracker {
       this.rafId = null
     }
     this.lastVideoTime = -1
+    this.lastInferenceMs = 0
     this.lastFpsTs = null
     this.fps = 0
     this.processor.reset()
