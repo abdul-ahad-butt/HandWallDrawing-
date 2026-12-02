@@ -228,35 +228,6 @@ export const apiClient = {
     return API_BASE
   },
 
-  async authRegister(username: string, password: string): Promise<AuthResult> {
-    if (!shouldUseRemoteApi()) {
-      return { ok: false, error: 'Authentication API endpoint is not configured.' }
-    }
-    try {
-      const res = await fetchWithRetry(
-        `${API_BASE}/api/auth/register`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password }),
-        },
-        1
-      )
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok || !data?.token || !data?.user) {
-        return {
-          ok: false,
-          error: typeof data?.error === 'string' ? data.error : 'Registration failed.',
-        }
-      }
-      setStoredAuthToken(data.token)
-      setLocalSessionScope(data.user.id)
-      return { ok: true, user: data.user, token: data.token }
-    } catch {
-      return { ok: false, error: 'Unable to reach HandWall server. Please try again.' }
-    }
-  },
-
   async authLogin(username: string, password: string): Promise<AuthResult> {
     if (!shouldUseRemoteApi()) {
       return { ok: false, error: 'Authentication API endpoint is not configured.' }

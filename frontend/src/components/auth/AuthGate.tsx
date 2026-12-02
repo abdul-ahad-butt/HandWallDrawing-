@@ -8,13 +8,9 @@ interface AuthGateProps {
   onAuthSuccess?: () => void
 }
 
-const USERNAME_RE = /^[a-zA-Z0-9_-]{3,24}$/
-
 export function AuthGate({ onAuthSuccess }: AuthGateProps) {
-  const [mode, setMode] = useState<'login' | 'register'>('login')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -22,35 +18,19 @@ export function AuthGate({ onAuthSuccess }: AuthGateProps) {
   const setAuth = useHandWallStore((s) => s.setAuth)
   const deviceProfile = useHandWallStore((s) => s.deviceProfile)
 
-  const switchMode = (next: 'login' | 'register') => {
-    setMode(next)
-    setError(null)
-  }
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (submitting) return
     setError(null)
 
     const cleanUsername = username.trim()
-    if (!USERNAME_RE.test(cleanUsername)) {
-      setError('Username must be 3–24 characters using letters, numbers, _ or -.')
-      return
-    }
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters.')
-      return
-    }
-    if (mode === 'register' && password !== confirmPassword) {
-      setError('Passwords do not match.')
+    if (!cleanUsername || !password) {
+      setError('Please enter your username and password.')
       return
     }
 
     setSubmitting(true)
-    const res =
-      mode === 'login'
-        ? await apiClient.authLogin(cleanUsername, password)
-        : await apiClient.authRegister(cleanUsername, password)
+    const res = await apiClient.authLogin(cleanUsername, password)
     setSubmitting(false)
 
     if (!res.ok) {
@@ -80,7 +60,7 @@ export function AuthGate({ onAuthSuccess }: AuthGateProps) {
       />
 
       <motion.div
-        className="relative glass-panel w-full max-w-[420px] p-5 sm:p-7 flex flex-col gap-5 border border-cyan-400/25 shadow-[0_24px_64px_rgba(0,0,0,0.65)]"
+        className="relative glass-panel w-full max-w-[400px] p-5 sm:p-7 flex flex-col gap-5 border border-cyan-400/25 shadow-[0_24px_64px_rgba(0,0,0,0.65)]"
         initial={{ opacity: 0, y: 16, scale: 0.97 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={{ type: 'spring', stiffness: 320, damping: 28 }}
@@ -94,7 +74,7 @@ export function AuthGate({ onAuthSuccess }: AuthGateProps) {
             HandWall
           </h1>
           <p className="font-sans text-xs text-muted-slate">
-            Sign in to save your spatial AR canvases &amp; 3D artwork across devices
+            Sign in to access your HandWall Studio
           </p>
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/10 text-[10px] font-mono text-slate-300">
             <Cpu size={11} className="text-matrix-emerald" />
@@ -104,41 +84,7 @@ export function AuthGate({ onAuthSuccess }: AuthGateProps) {
           </div>
         </div>
 
-        {/* Sign In / Create Account Tabs */}
-        <div
-          className="grid grid-cols-2 p-1 rounded-xl bg-white/[0.04] border border-white/10"
-          role="tablist"
-          aria-label="Authentication mode"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'login'}
-            onClick={() => switchMode('login')}
-            className={`min-h-[40px] rounded-lg font-sans text-xs font-semibold transition-all ${
-              mode === 'login'
-                ? 'bg-cyan-500/20 text-neon-cyan border border-neon-cyan/40 shadow-sm'
-                : 'text-muted-slate hover:text-primary-text border border-transparent'
-            }`}
-          >
-            Sign In
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'register'}
-            onClick={() => switchMode('register')}
-            className={`min-h-[40px] rounded-lg font-sans text-xs font-semibold transition-all ${
-              mode === 'register'
-                ? 'bg-violet-500/20 text-electric-violet border border-violet-400/40 shadow-sm'
-                : 'text-muted-slate hover:text-primary-text border border-transparent'
-            }`}
-          >
-            Create Account
-          </button>
-        </div>
-
-        {/* Credentials Form */}
+        {/* Minimalist Login Form */}
         <form onSubmit={handleSubmit} className="flex flex-col gap-3.5" noValidate>
           <label className="flex flex-col gap-1.5">
             <span className="font-sans text-xs font-medium text-slate-300">Username</span>
@@ -151,7 +97,7 @@ export function AuthGate({ onAuthSuccess }: AuthGateProps) {
                 spellCheck={false}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="3–24 chars (letters, numbers, _ -)"
+                placeholder="Enter your username"
                 className="w-full min-h-[44px] pl-10 pr-3.5 rounded-xl bg-black/45 border border-white/15 text-sm text-primary-text placeholder:text-muted-slate/60 focus:border-neon-cyan outline-none transition-colors"
                 required
               />
@@ -164,10 +110,10 @@ export function AuthGate({ onAuthSuccess }: AuthGateProps) {
               <Lock size={15} className="absolute left-3.5 text-muted-slate pointer-events-none" />
               <input
                 type={showPassword ? 'text' : 'password'}
-                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
+                placeholder="Enter your password"
                 className="w-full min-h-[44px] pl-10 pr-11 rounded-xl bg-black/45 border border-white/15 text-sm text-primary-text placeholder:text-muted-slate/60 focus:border-neon-cyan outline-none transition-colors"
                 required
               />
@@ -181,24 +127,6 @@ export function AuthGate({ onAuthSuccess }: AuthGateProps) {
               </button>
             </div>
           </label>
-
-          {mode === 'register' && (
-            <label className="flex flex-col gap-1.5">
-              <span className="font-sans text-xs font-medium text-slate-300">Confirm Password</span>
-              <div className="relative flex items-center">
-                <Lock size={15} className="absolute left-3.5 text-muted-slate pointer-events-none" />
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter password"
-                  className="w-full min-h-[44px] pl-10 pr-3.5 rounded-xl bg-black/45 border border-white/15 text-sm text-primary-text placeholder:text-muted-slate/60 focus:border-neon-cyan outline-none transition-colors"
-                  required
-                />
-              </div>
-            </label>
-          )}
 
           {error && (
             <div
@@ -217,12 +145,10 @@ export function AuthGate({ onAuthSuccess }: AuthGateProps) {
             {submitting ? (
               <>
                 <Loader2 size={16} className="animate-spin text-neon-cyan" />
-                <span>{mode === 'login' ? 'Signing in...' : 'Creating account...'}</span>
+                <span>Signing in...</span>
               </>
-            ) : mode === 'login' ? (
-              'Sign In & Enter Studio'
             ) : (
-              'Create Account & Start'
+              'Sign In & Enter Studio'
             )}
           </button>
         </form>

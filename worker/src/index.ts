@@ -5,7 +5,6 @@ import {
   getAuthSecret,
   hashPassword,
   signAuthToken,
-  validateCredentials,
   verifyAuthToken,
   verifyPassword,
 } from './auth'
@@ -14,6 +13,8 @@ export interface Env {
   DB?: D1Database
   ALLOWED_ORIGIN?: string
   AUTH_SECRET?: string
+  ADMIN_USERNAME?: string
+  ADMIN_PASSWORD?: string
 }
 
 interface AuthUserContext {
@@ -69,7 +70,7 @@ const CREATE_USER_UPDATED_INDEX_SQL = `CREATE INDEX IF NOT EXISTS idx_sessions_u
 
 let schemaReady = false
 
-async function ensureSchema(db: D1Database): Promise<void> {
+async function ensureSchema(db: D1Database, env?: Env): Promise<void> {
   if (schemaReady) return
   await db.batch([db.prepare(CREATE_USERS_TABLE_SQL), db.prepare(CREATE_SESSIONS_TABLE_SQL)])
 
@@ -81,6 +82,31 @@ async function ensureSchema(db: D1Database): Promise<void> {
   }
 
   await db.batch([db.prepare(CREATE_UPDATED_INDEX_SQL), db.prepare(CREATE_USER_UPDATED_INDEX_SQL)])
+
+  // Idempotent owner account seed in D1 (PBKDF2-SHA256 + random 16-byte salt)
+  const ownerUsername = (env?.ADMIN_USERNAME || 'ahad_handwall').trim()
+  const ownerPassword = env?.ADMIN_PASSWORD || 'HandWall#2026!'
+  const existingOwner = await db
+    .prepare('SELECT id FROM users WHERE username = ? COLLATE NOCASE')
+    .bind(ownerUsername)
+    .first<{ id: string }>()
+
+  if (!existingOwner) {
+    const ownerId = crypto.randomUUID()
+    const now = new Date().toISOString()
+    const { saltHex, hashHex } = await hashPassword(ownerPassword)
+    try {
+      await db
+        .prepare(
+          'INSERT INTO users (id, username, password_hash, salt, created_at) VALUES (?, ?, ?, ?, ?)'
+        )
+        .bind(ownerId, ownerUsername, hashHex, saltHex, now)
+        .run()
+    } catch {
+      // Concurrent isolate already inserted owner account
+    }
+  }
+
   schemaReady = true
 }
 
@@ -131,7 +157,7 @@ const requireAuth: MiddlewareHandler<AppBindings> = async (c, next) => {
   if (!db) {
     return c.json({ error: "D1 database binding 'DB' not configured yet" }, 503)
   }
-  await ensureSchema(db)
+  await ensureSchema(db, c.env)
 
   const token = extractBearerToken(c.req.header('Authorization'))
   if (!token) {
@@ -200,7 +226,7 @@ app.get('/', (c) => {
 
 app.get('/api/health', async (c) => {
   if (c.env.DB) {
-    await ensureSchema(c.env.DB)
+    await ensureSchema(c.env.DB, c.env)
     return c.json({
       status: 'ok',
       runtime: 'cloudflare-worker',
@@ -218,49 +244,12 @@ app.get('/api/health', async (c) => {
 
 // ---- Authentication Routes ----
 
-app.post('/api/auth/register', async (c) => {
-  const db = c.env.DB
-  if (!db) {
-    return c.json({ error: "D1 database binding 'DB' not configured yet" }, 503)
-  }
-  await ensureSchema(db)
-
-  const body = await c.req.json<{ username?: unknown; password?: unknown }>().catch(() => null)
-  const check = validateCredentials(body?.username, body?.password)
-  if (!check.ok) {
-    return c.json({ error: check.error }, 400)
-  }
-
-  const existing = await db
-    .prepare('SELECT id FROM users WHERE username = ? COLLATE NOCASE')
-    .bind(check.username)
-    .first<{ id: string }>()
-  if (existing) {
-    return c.json({ error: 'Username is already taken' }, 409)
-  }
-
-  const id = crypto.randomUUID()
-  const now = new Date().toISOString()
-  const { saltHex, hashHex } = await hashPassword(check.password)
-
-  try {
-    await db
-      .prepare(
-        'INSERT INTO users (id, username, password_hash, salt, created_at) VALUES (?, ?, ?, ?, ?)'
-      )
-      .bind(id, check.username, hashHex, saltHex, now)
-      .run()
-  } catch {
-    return c.json({ error: 'Username is already taken' }, 409)
-  }
-
-  const token = await signAuthToken(id, check.username, getAuthSecret(c.env.AUTH_SECRET))
+app.post('/api/auth/register', (c) => {
   return c.json(
     {
-      token,
-      user: { id, username: check.username },
+      error: 'Account registration is disabled. Please sign in with your owner credentials.',
     },
-    201
+    403
   )
 })
 
@@ -269,7 +258,7 @@ app.post('/api/auth/login', async (c) => {
   if (!db) {
     return c.json({ error: "D1 database binding 'DB' not configured yet" }, 503)
   }
-  await ensureSchema(db)
+  await ensureSchema(db, c.env)
 
   const body = await c.req.json<{ username?: unknown; password?: unknown }>().catch(() => null)
   const username = typeof body?.username === 'string' ? body.username.trim() : ''
