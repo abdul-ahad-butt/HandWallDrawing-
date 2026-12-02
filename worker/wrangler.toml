@@ -2,10 +2,7 @@ name = "handwalldrawing"
 main = "src/index.ts"
 compatibility_date = "2025-01-01"
 
-# Attach your Cloudflare D1 database ("handwall-db") with Variable name "DB"
-# in Cloudflare Dashboard -> Workers & Pages -> handwalldrawing -> Settings -> Bindings.
-# (Uncomment below only if deploying manually via CLI with an explicit database_id.)
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "handwall-db"
-# database_id = "<YOUR_D1_DATABASE_ID>"
+[[d1_databases]]
+binding = "DB"
+database_name = "hand-wall-db"
+database_id = "6ca4e05d-b5f9-48b6-9be7-623592649e1e"

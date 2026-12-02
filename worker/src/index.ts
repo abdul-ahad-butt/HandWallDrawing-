@@ -99,11 +99,21 @@ app.get('/', (c) => {
   })
 })
 
-app.get('/api/health', (c) => {
+app.get('/api/health', async (c) => {
+  if (c.env.DB) {
+    await ensureSchema(c.env.DB)
+    return c.json({
+      status: 'ok',
+      runtime: 'cloudflare-worker',
+      database: 'd1',
+      schema_ready: schemaReady,
+    })
+  }
   return c.json({
     status: 'ok',
     runtime: 'cloudflare-worker',
-    database: c.env.DB ? 'd1' : 'not_bound',
+    database: 'not_bound',
+    schema_ready: false,
   })
 })
 
