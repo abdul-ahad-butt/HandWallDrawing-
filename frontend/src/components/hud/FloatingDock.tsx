@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   Undo2,
@@ -93,6 +93,8 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
     arZoom,
     studioZoom,
     cameraFacing,
+    cameraBrightness,
+    lowLightBoost,
     zoomIn,
     zoomOut,
     resetZoom,
@@ -123,6 +125,10 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
       holdTimerRef.current = null
     }
   }
+
+  useEffect(() => {
+    return () => stopMouseHoldZoom()
+  }, [])
 
   const triggerBlobDownload = (blob: Blob | null, fileName: string) => {
     if (!blob) {
@@ -171,7 +177,8 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
           ctx.fillStyle = '#05070E'
           ctx.fillRect(0, 0, cw, ch)
 
-          const vRect = getRenderedVideoRect(videoEl, arZoom, vwCss, vhCss)
+          const videoScaleZoom = Math.max(1.0, arZoom)
+          const vRect = getRenderedVideoRect(videoEl, videoScaleZoom, vwCss, vhCss)
           const scaleX = cw / vwCss
           const scaleY = ch / vhCss
           const dx = vRect.left * scaleX
@@ -186,9 +193,9 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
           } else {
             ctx.translate(dx, dy)
           }
-          if (lowLightActive) {
-            ctx.filter = 'brightness(1.22) contrast(1.1)'
-          }
+          const boostMul = lowLightBoost && lowLightActive ? 1.22 : 1.0
+          const effBright = Number((cameraBrightness * boostMul).toFixed(2))
+          ctx.filter = `brightness(${effBright}) contrast(1.04) saturate(1.05)`
           ctx.drawImage(videoEl, 0, 0, dw, dh)
           ctx.restore()
 

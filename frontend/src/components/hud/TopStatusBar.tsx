@@ -1,6 +1,18 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Wifi, WifiOff, BookOpen, Camera, Box, Sun, Cpu, SwitchCamera, LogOut } from 'lucide-react'
+import {
+  Wifi,
+  WifiOff,
+  BookOpen,
+  Camera,
+  Box,
+  Sun,
+  Cpu,
+  SwitchCamera,
+  LogOut,
+  Minus,
+  Plus,
+} from 'lucide-react'
 import { useHandWallStore, liveRefs } from '@/store/useHandWallStore'
 import { GESTURE_LABELS, GESTURE_COLORS, type HandGestureState } from '@/types/handwall'
 
@@ -43,9 +55,10 @@ export function TopStatusBar({ onLogout }: { onLogout?: () => void }) {
   const browserCamActive = useHandWallStore((s) => s.browserCamActive)
   const trackingEngine = useHandWallStore((s) => s.trackingEngine)
   const gpuDelegate = useHandWallStore((s) => s.gpuDelegate)
-  const lowLightActive = useHandWallStore((s) => s.lowLightActive)
-  const lowLightBoost = useHandWallStore((s) => s.lowLightBoost)
-  const setCalibration = useHandWallStore((s) => s.setCalibration)
+  const cameraBrightness = useHandWallStore((s) => s.cameraBrightness)
+  const decreaseBrightness = useHandWallStore((s) => s.decreaseBrightness)
+  const increaseBrightness = useHandWallStore((s) => s.increaseBrightness)
+  const resetBrightness = useHandWallStore((s) => s.resetBrightness)
   const viewMode = useHandWallStore((s) => s.viewMode)
   const setViewMode = useHandWallStore((s) => s.setViewMode)
   const mouseMode = useHandWallStore((s) => s.mouseMode)
@@ -63,6 +76,23 @@ export function TopStatusBar({ onLogout }: { onLogout?: () => void }) {
   }
 
   const [browserFps, setBrowserFps] = useState(0)
+  const brightHoldTimerRef = useRef<number | null>(null)
+
+  const startHoldBrightness = (fn: () => void) => {
+    if (brightHoldTimerRef.current) window.clearInterval(brightHoldTimerRef.current)
+    brightHoldTimerRef.current = window.setInterval(fn, 180)
+  }
+
+  const stopHoldBrightness = () => {
+    if (brightHoldTimerRef.current) {
+      window.clearInterval(brightHoldTimerRef.current)
+      brightHoldTimerRef.current = null
+    }
+  }
+
+  useEffect(() => {
+    return () => stopHoldBrightness()
+  }, [])
 
   useEffect(() => {
     if (trackingEngine !== 'browser_gpu') return
@@ -78,10 +108,12 @@ export function TopStatusBar({ onLogout }: { onLogout?: () => void }) {
   const engineLabel = isBrowserEngine ? gpuDelegate : 'PyCV'
 
   const useFourStateBadge = isBrowserEngine && camReady && !mouseMode
-  const isAirTyping = useFourStateBadge && keyboardOpen && gestureState !== 'NO_HAND' && gestureState !== 'CURSOR_PINCH'
-  const stateMeta = isAirTyping
-    ? { color: '#00F0FF', shortLabel: '⌨️ Air Typing', fullLabel: '⌨️ Air Typing (1 Finger)' }
-    : STATE_DISPLAY[gestureState]
+  const stateMeta =
+    useFourStateBadge && keyboardOpen && gestureState !== 'NO_HAND'
+      ? gestureState === 'CURSOR_PINCH'
+        ? { color: '#FFB800', shortLabel: '🤏 Pinch Key', fullLabel: '🤏 Pinch Key to Type' }
+        : { color: '#00F0FF', shortLabel: '⌨️ Pinch Keys', fullLabel: '⌨️ Air Keyboard (Pinch Keys)' }
+      : STATE_DISPLAY[gestureState]
   const badgeColor = useFourStateBadge ? stateMeta.color : GESTURE_COLORS[gesture]
 
   return (
@@ -179,23 +211,53 @@ export function TopStatusBar({ onLogout }: { onLogout?: () => void }) {
             )}
           </div>
 
-          {/* Hand-clickable Low-Light Boost toggle pill */}
+          {/* Hand-clickable Live Brightness (- / 100% / +) Pill */}
           {camReady && (
-            <button
-              type="button"
-              data-hand-clickable="true"
-              onClick={() => setCalibration({ lowLightBoost: !lowLightBoost })}
-              className={`hidden sm:flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono shrink-0 border transition-all ${
-                lowLightActive || lowLightBoost
-                  ? 'bg-amber-500/15 border-amber-400/30 text-amber-300'
-                  : 'bg-white/5 border-white/10 text-muted-slate hover:text-primary-text'
-              }`}
-              title="Toggle Hardware Low-Light CSS Contrast Boost"
+            <div
+              className="hidden sm:flex items-center gap-0.5 rounded-full bg-white/5 border border-white/10 px-1.5 py-0.5 shrink-0"
+              role="group"
+              aria-label="Live AR Camera Brightness"
             >
-              <Sun size={11} />
-              <span className="hidden lg:inline">Low-Light Boost</span>
-              <span className="lg:hidden">Boost</span>
-            </button>
+              <Sun size={11} className="text-amber-300 mx-0.5 shrink-0" />
+              <button
+                type="button"
+                data-hand-clickable="true"
+                data-hand-hold="true"
+                onClick={() => decreaseBrightness()}
+                onMouseDown={() => startHoldBrightness(() => decreaseBrightness())}
+                onMouseUp={stopHoldBrightness}
+                onMouseLeave={stopHoldBrightness}
+                aria-label="Decrease Camera Brightness"
+                title="Decrease Brightness ([)"
+                className="p-1 rounded-full text-muted-slate hover:text-amber-300 hover:bg-white/10 transition-colors"
+              >
+                <Minus size={11} />
+              </button>
+              <button
+                type="button"
+                data-hand-clickable="true"
+                onClick={resetBrightness}
+                aria-label="Reset Camera Brightness"
+                title="Reset Brightness to 100%"
+                className="px-1 py-0.5 rounded-full font-mono text-[10px] text-primary-text hover:text-amber-300 transition-colors min-w-[34px]"
+              >
+                {Math.round(cameraBrightness * 100)}%
+              </button>
+              <button
+                type="button"
+                data-hand-clickable="true"
+                data-hand-hold="true"
+                onClick={() => increaseBrightness()}
+                onMouseDown={() => startHoldBrightness(() => increaseBrightness())}
+                onMouseUp={stopHoldBrightness}
+                onMouseLeave={stopHoldBrightness}
+                aria-label="Increase Camera Brightness"
+                title="Increase Brightness (])"
+                className="p-1 rounded-full text-muted-slate hover:text-amber-300 hover:bg-white/10 transition-colors"
+              >
+                <Plus size={11} />
+              </button>
+            </div>
           )}
 
           <div className="w-px h-4 bg-white/10 shrink-0" />

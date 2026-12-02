@@ -122,8 +122,8 @@ export function AirKeyboardOverlay() {
   const keyClass = (id: string, extra = '') =>
     `min-h-[38px] sm:min-h-[44px] px-1 sm:px-3 rounded-lg sm:rounded-xl font-mono text-[11px] sm:text-sm font-semibold border transition-all select-none flex items-center justify-center ${
       flashKey === id
-        ? 'bg-cyan-400/45 border-neon-cyan text-white scale-95 shadow-[0_0_18px_rgba(0,240,255,0.85)]'
-        : 'bg-white/[0.06] border-cyan-300/30 text-white hover:bg-cyan-400/25 hover:border-cyan-200/70'
+        ? 'bg-cyan-400/55 border-neon-cyan text-white scale-95 shadow-[0_0_18px_rgba(0,240,255,0.85)]'
+        : 'bg-slate-950/45 border-cyan-400/45 text-white hover:bg-cyan-500/35 hover:border-neon-cyan/75'
     } ${extra}`
 
   return (
@@ -137,12 +137,12 @@ export function AirKeyboardOverlay() {
           transition={{ type: 'spring', stiffness: 360, damping: 30 }}
         >
           <div
-            className="pointer-events-auto rounded-2xl bg-slate-950/20 backdrop-blur-[3px] border border-cyan-400/30 w-[min(98vw,700px)] 2xl:w-[min(90vw,780px)] p-1.5 sm:p-3.5 flex flex-col gap-1 sm:gap-2 shadow-[0_0_32px_rgba(0,240,255,0.14)]"
+            className="pointer-events-auto rounded-2xl bg-slate-950/25 backdrop-blur-[3px] border border-cyan-400/35 w-[min(98vw,700px)] 2xl:w-[min(90vw,780px)] p-1.5 sm:p-3.5 flex flex-col gap-1 sm:gap-2 shadow-[0_0_32px_rgba(0,240,255,0.14)]"
             role="dialog"
             aria-label="Holographic Air Keyboard"
           >
             {/* Live Neon Text Preview Bar */}
-            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-950/25 backdrop-blur-[2px] border border-cyan-300/25">
+            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-950/40 backdrop-blur-[2px] border border-cyan-400/30">
               <div className="flex-1 min-w-0 font-display text-sm sm:text-base font-semibold tracking-wide truncate">
                 {typedBuffer ? (
                   <span
@@ -154,8 +154,8 @@ export function AirKeyboardOverlay() {
                     {typedBuffer}
                   </span>
                 ) : (
-                  <span className="text-slate-200/80 text-xs sm:text-sm font-normal">
-                    Point your 1 finger at keys in mid-air to type...
+                  <span className="text-slate-200/85 text-xs sm:text-sm font-normal">
+                    Pinch (thumb + index) on keys to type...
                   </span>
                 )}
                 <span className="inline-block w-0.5 h-4 ml-0.5 bg-neon-cyan animate-pulse align-middle" />
@@ -164,14 +164,14 @@ export function AirKeyboardOverlay() {
               <button
                 type="button"
                 data-hand-clickable="true"
-                data-hand-dwell="300"
+                data-hand-dwell="350"
                 onClick={() => {
                   playKeyTick()
                   clearTypedBuffer()
                 }}
                 disabled={!typedBuffer}
                 aria-label="Clear typed text"
-                className="p-2 rounded-lg text-slate-200/80 hover:text-amber-300 hover:bg-cyan-400/20 disabled:opacity-30 transition-colors"
+                className="p-2 rounded-lg text-slate-200/85 hover:text-amber-300 hover:bg-cyan-400/20 disabled:opacity-30 transition-colors"
                 title="Clear Text"
               >
                 <Eraser size={15} />
@@ -179,21 +179,21 @@ export function AirKeyboardOverlay() {
               <button
                 type="button"
                 data-hand-clickable="true"
-                data-hand-dwell="300"
+                data-hand-dwell="350"
                 onClick={handleStamp}
                 disabled={!typedBuffer.trim()}
                 aria-label="Place Text in Space"
-                className="px-2.5 py-1.5 rounded-lg bg-cyan-500/25 border border-neon-cyan/50 text-neon-cyan text-xs font-semibold hover:bg-cyan-400/35 disabled:opacity-30 flex items-center gap-1 transition-all"
+                className="px-2.5 py-1.5 rounded-lg bg-cyan-500/30 border border-neon-cyan/55 text-neon-cyan text-xs font-semibold hover:bg-cyan-400/40 disabled:opacity-30 flex items-center gap-1 transition-all"
               >
                 <Check size={14} /> Place Text
               </button>
               <button
                 type="button"
                 data-hand-clickable="true"
-                data-hand-dwell="300"
+                data-hand-dwell="350"
                 onClick={() => setKeyboardOpen(false)}
                 aria-label="Close Air Keyboard"
-                className="p-2 rounded-lg text-slate-200/80 hover:text-red-300 hover:bg-white/10 transition-colors"
+                className="p-2 rounded-lg text-slate-200/85 hover:text-red-300 hover:bg-white/10 transition-colors"
               >
                 <X size={15} />
               </button>
@@ -206,7 +206,7 @@ export function AirKeyboardOverlay() {
                   type="button"
                   key={n}
                   data-hand-clickable="true"
-                  data-hand-dwell="300"
+                  data-hand-dwell="350"
                   onClick={() => pressKey(n)}
                   className={keyClass(n)}
                 >
@@ -217,14 +217,14 @@ export function AirKeyboardOverlay() {
                 type="button"
                 data-hand-clickable="true"
                 data-hand-hold="true"
-                data-hand-dwell="300"
+                data-hand-dwell="350"
                 onClick={() => {
                   playKeyTick()
                   triggerFlash('BACK')
                   backspaceTypedChar()
                 }}
                 aria-label="Backspace"
-                className={keyClass('BACK', 'text-amber-300 border-amber-400/35')}
+                className={keyClass('BACK', 'text-amber-300 border-amber-400/45')}
               >
                 <Delete size={15} />
               </button>
@@ -239,7 +239,7 @@ export function AirKeyboardOverlay() {
                     type="button"
                     key={c}
                     data-hand-clickable="true"
-                    data-hand-dwell="300"
+                    data-hand-dwell="350"
                     onClick={() => pressKey(c)}
                     className={keyClass(c)}
                   >
@@ -258,7 +258,7 @@ export function AirKeyboardOverlay() {
                     type="button"
                     key={c}
                     data-hand-clickable="true"
-                    data-hand-dwell="300"
+                    data-hand-dwell="350"
                     onClick={() => pressKey(c)}
                     className={keyClass(c)}
                   >
@@ -273,17 +273,17 @@ export function AirKeyboardOverlay() {
               <button
                 type="button"
                 data-hand-clickable="true"
-                data-hand-dwell="300"
+                data-hand-dwell="350"
                 onClick={() => {
                   playKeyTick()
                   setShiftOn((v) => !v)
                 }}
                 aria-label="Toggle Shift Case"
                 aria-pressed={shiftOn}
-                className={`min-h-[40px] sm:min-h-[42px] rounded-xl border flex items-center justify-center transition-all ${
+                className={`min-h-[38px] sm:min-h-[44px] rounded-lg sm:rounded-xl border flex items-center justify-center transition-all ${
                   shiftOn
-                    ? 'bg-cyan-500/25 border-neon-cyan text-neon-cyan'
-                    : 'bg-white/[0.06] border-cyan-300/30 text-slate-200 hover:bg-cyan-400/25'
+                    ? 'bg-cyan-500/35 border-neon-cyan text-neon-cyan'
+                    : 'bg-slate-950/45 border-cyan-400/45 text-white hover:bg-cyan-500/35'
                 }`}
               >
                 <ArrowUp size={15} />
@@ -295,7 +295,7 @@ export function AirKeyboardOverlay() {
                     type="button"
                     key={c}
                     data-hand-clickable="true"
-                    data-hand-dwell="300"
+                    data-hand-dwell="350"
                     onClick={() => pressKey(c)}
                     className={keyClass(c)}
                   >
@@ -310,7 +310,7 @@ export function AirKeyboardOverlay() {
               <button
                 type="button"
                 data-hand-clickable="true"
-                data-hand-dwell="300"
+                data-hand-dwell="350"
                 onClick={() => {
                   playKeyTick()
                   triggerFlash('SPACE')
@@ -323,7 +323,7 @@ export function AirKeyboardOverlay() {
               <button
                 type="button"
                 data-hand-clickable="true"
-                data-hand-dwell="300"
+                data-hand-dwell="350"
                 onClick={() => {
                   playKeyTick()
                   triggerFlash('NL')
@@ -336,10 +336,10 @@ export function AirKeyboardOverlay() {
               <button
                 type="button"
                 data-hand-clickable="true"
-                data-hand-dwell="300"
+                data-hand-dwell="350"
                 onClick={handleStamp}
                 disabled={!typedBuffer.trim()}
-                className="col-span-3 min-h-[40px] sm:min-h-[42px] rounded-xl font-sans text-xs font-semibold bg-emerald-500/25 border border-matrix-emerald/55 text-matrix-emerald hover:bg-emerald-500/35 disabled:opacity-35 flex items-center justify-center gap-1 transition-all"
+                className="col-span-3 min-h-[38px] sm:min-h-[44px] rounded-lg sm:rounded-xl font-sans text-xs font-semibold bg-emerald-950/55 border border-matrix-emerald/55 text-matrix-emerald hover:bg-emerald-500/35 disabled:opacity-35 flex items-center justify-center gap-1 transition-all"
               >
                 <Check size={14} /> Stamp
               </button>

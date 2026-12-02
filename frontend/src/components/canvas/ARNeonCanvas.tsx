@@ -363,7 +363,12 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
         resize()
       }
 
-      const vRect = getRenderedVideoRect(videoRef?.current ?? null, st.arZoom, viewW, viewH)
+      const vRect = getRenderedVideoRect(
+        videoRef?.current ?? null,
+        Math.max(1.0, st.arZoom),
+        viewW,
+        viewH
+      )
       liveRefs.videoRect = vRect
 
       if (liveRefs.cancelActiveStroke) {

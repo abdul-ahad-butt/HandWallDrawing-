@@ -60,8 +60,8 @@ const PINKY_TIP = 20
 const MAX_JUMP_NORM = 0.18 // Brisk stroke guard without splitting circles/letters
 const NO_HAND_DEBOUNCE_MS = 800 // Generous dim-light dropout debounce
 const MID_STROKE_OCCLUSION_MS = 240 // Mid-stroke continuity buffer
-const PINCH_ENTER_RATIO = 0.22 // Tight intentional "pencil-grab" pinch
-const PINCH_EXIT_RATIO = 0.32 // Clean hysteresis exit
+const PINCH_ENTER_RATIO = 0.24 // Tight intentional "pencil-grab" pinch
+const PINCH_EXIT_RATIO = 0.34 // Clean hysteresis exit
 const PINCH_MAX_DY = 0.055 // Thumb & index tips must touch near same vertical height
 const WRITE_MIN_PINCH_RATIO = 0.24 // Pointing finger won't falsely trigger Cursor Pinch
 const EMPTY_LANDMARKS: LandmarkPoint[] = []
@@ -249,7 +249,7 @@ export class ARHandGestureProcessor {
     secondaryLandmarks?: LandmarkPoint[] | null,
     secondaryConfidence = 0
   ): ARGestureFrameResult {
-    if (!rawLandmarks || rawLandmarks.length < 21 || rawConfidence < 0.42) {
+    if (!rawLandmarks || rawLandmarks.length < 21 || rawConfidence < 0.40) {
       return this.processNoHand(nowMs)
     }
 
@@ -493,7 +493,6 @@ export class BrowserHandTracker {
   private rafId: number | null = null
   private running = false
   private lastVideoTime = -1
-  private lastInferenceMs = 0
   private fps = 0
   private lastFpsTs: number | null = null
 
@@ -521,7 +520,7 @@ export class BrowserHandTracker {
     }
   }
 
-  async initLandmarker(numHands: 1 | 2, preferCpuDelegate: boolean): Promise<'GPU' | 'CPU'> {
+  async initLandmarker(numHands: 1 | 2, _preferCpuDelegate = false): Promise<'GPU' | 'CPU'> {
     if (this.landmarker) {
       if (this.configuredNumHands !== numHands) {
         try {
@@ -554,12 +553,13 @@ export class BrowserHandTracker {
     const commonOpts = {
       runningMode: 'VIDEO' as const,
       numHands,
-      minHandDetectionConfidence: 0.42,
-      minHandPresenceConfidence: 0.42,
-      minTrackingConfidence: 0.42,
+      minHandDetectionConfidence: 0.40,
+      minHandPresenceConfidence: 0.40,
+      minTrackingConfidence: 0.40,
     }
 
-    const order: ReadonlyArray<'GPU' | 'CPU'> = preferCpuDelegate ? ['CPU', 'GPU'] : ['GPU', 'CPU']
+    // Always try hardware GPU first across all device tiers; fall back to CPU only on runtime failure
+    const order: ReadonlyArray<'GPU' | 'CPU'> = ['GPU', 'CPU']
     let lastErr: unknown = null
 
     for (const candidate of order) {
@@ -616,8 +616,9 @@ export class BrowserHandTracker {
           this.stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: config.facingMode,
-              width: { ideal: 320 },
-              height: { ideal: 240 },
+              width: { ideal: 640 },
+              height: { ideal: 480 },
+              frameRate: { ideal: 30 },
             },
             audio: false,
           })
@@ -678,16 +679,9 @@ export class BrowserHandTracker {
       const v = this.video
       const nowMs = performance.now()
       const opts = getOptions()
-      const minInterval = opts.minInferenceIntervalMs ?? config.minInferenceIntervalMs
 
-      if (
-        v.readyState >= 2 &&
-        v.videoWidth > 0 &&
-        v.currentTime !== this.lastVideoTime &&
-        (minInterval <= 0 || nowMs - this.lastInferenceMs >= minInterval)
-      ) {
+      if (v.readyState >= 2 && v.videoWidth > 0 && v.currentTime !== this.lastVideoTime) {
         this.lastVideoTime = v.currentTime
-        this.lastInferenceMs = nowMs
 
         if (this.lastFpsTs !== null) {
           const dt = (nowMs - this.lastFpsTs) / 1000.0
@@ -732,7 +726,6 @@ export class BrowserHandTracker {
       this.rafId = null
     }
     this.lastVideoTime = -1
-    this.lastInferenceMs = 0
     this.lastFpsTs = null
     this.fps = 0
     this.processor.reset()

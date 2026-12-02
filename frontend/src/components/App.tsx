@@ -191,6 +191,8 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
   const viewMode = useHandWallStore((s) => s.viewMode)
   const arInspectOrbit = useHandWallStore((s) => s.arInspectOrbit)
   const arZoom = useHandWallStore((s) => s.arZoom)
+  const cameraBrightness = useHandWallStore((s) => s.cameraBrightness)
+  const lowLightBoost = useHandWallStore((s) => s.lowLightBoost)
   const cameraFacing = useHandWallStore((s) => s.cameraFacing)
   const cameraRestartTrigger = useHandWallStore((s) => s.cameraRestartTrigger)
   const trackingEngine = useHandWallStore((s) => s.trackingEngine)
@@ -215,11 +217,13 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
     zoomIn,
     zoomOut,
     resetZoom,
+    increaseBrightness,
+    decreaseBrightness,
   } = useHandWallStore()
 
   useHandTrackingWS()
 
-  // Keyboard zoom shortcuts: +, =, -, _, 0
+  // Keyboard zoom & brightness shortcuts: +, =, -, _, 0, [, ]
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
@@ -238,11 +242,17 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
       } else if (e.key === '0') {
         e.preventDefault()
         resetZoom()
+      } else if (e.key === '[') {
+        e.preventDefault()
+        decreaseBrightness()
+      } else if (e.key === ']') {
+        e.preventDefault()
+        increaseBrightness()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [zoomIn, zoomOut, resetZoom])
+  }, [zoomIn, zoomOut, resetZoom, decreaseBrightness, increaseBrightness])
 
   const applyBrowserFrameResult = useCallback(
     (
@@ -293,24 +303,24 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
         }
       }
 
-      // Live Auto-Downgrade Safety Net (< 14 FPS continuously for 3.5s)
+      // Smart Auto-Downgrade Safety Net (< 10 FPS continuously for 5 full seconds)
       if (
         fps > 0 &&
-        fps < 14 &&
+        fps < 10 &&
         store.browserCamActive &&
         !store.mouseMode &&
         store.perfTierOverride === 'auto'
       ) {
         if (lowFpsSinceRef.current === null) {
           lowFpsSinceRef.current = now
-        } else if (now - lowFpsSinceRef.current >= 3500) {
+        } else if (now - lowFpsSinceRef.current >= 5000) {
           lowFpsSinceRef.current = now
           const nextTier = store.downgradeAutoTier()
           if (nextTier) {
             store.showToast('Performance Mode enabled for smoother tracking')
           }
         }
-      } else if (fps >= 15) {
+      } else if (fps >= 12) {
         lowFpsSinceRef.current = null
       }
 
@@ -330,7 +340,7 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
 
       const vRect = getRenderedVideoRect(
         videoRef.current,
-        store.arZoom,
+        Math.max(1.0, store.arZoom),
         window.innerWidth,
         window.innerHeight
       )
@@ -510,10 +520,10 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
     }
   }, [])
 
-  // Blend hardware UVC zoom smoothly when webcam exposes capabilities.zoom
+  // Blend hardware UVC zoom smoothly when zooming in (> 1.0); clamp to 1.0 on zoom-out (< 1.0)
   useEffect(() => {
     let active = true
-    trackerRef.current?.applyHardwareZoom(arZoom).then((ratio) => {
+    trackerRef.current?.applyHardwareZoom(Math.max(1.0, arZoom)).then((ratio) => {
       if (active) setHwZoomRatio(ratio)
     })
     return () => {
@@ -625,9 +635,14 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
   )
 
   const showThreeScene = viewMode === 'studio' || arInspectOrbit
-  const videoCssScale = Number((arZoom / Math.max(1, hwZoomRatio)).toFixed(3))
+  // Clamp live <video> scale >= 1.00 so zoom-out (40%-99%) expands drawing canvas with zero black bars
+  const effectiveVideoZoom = Math.max(1.0, arZoom)
+  const videoCssScale = Number((effectiveVideoZoom / Math.max(1, hwZoomRatio)).toFixed(3))
   const videoTransform =
     cameraFacing === 'user' ? `scale(${videoCssScale}) scaleX(-1)` : `scale(${videoCssScale})`
+  const boostFactor = lowLightBoost && lowLightActive ? 1.22 : 1.0
+  const effectiveBrightness = Number((cameraBrightness * boostFactor).toFixed(2))
+  const videoFilter = `brightness(${effectiveBrightness}) contrast(1.04) saturate(1.05)`
 
   return (
     <div
@@ -649,7 +664,7 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
           style={{
             transform: videoTransform,
             transformOrigin: 'center center',
-            filter: lowLightActive ? 'brightness(1.22) contrast(1.1)' : undefined,
+            filter: videoFilter,
           }}
         />
       )}
@@ -660,7 +675,11 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
           src="/api/video/feed"
           alt="Live Python AR camera feed"
           className="fixed inset-0 w-full h-full object-cover z-0 pointer-events-none transition-transform duration-75 ease-out"
-          style={{ transform: `scale(${arZoom})`, transformOrigin: 'center center' }}
+          style={{
+            transform: `scale(${effectiveVideoZoom})`,
+            transformOrigin: 'center center',
+            filter: videoFilter,
+          }}
         />
       )}
 

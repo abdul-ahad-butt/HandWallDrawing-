@@ -35,8 +35,7 @@ export interface DeviceProfile extends DeviceHardwareMeta {
   studioParticleCount: number
 }
 
-const LOW_GPU_PATTERN =
-  /SwiftShader|llvmpipe|Software|Mali-4|Mali-T|Adreno \(TM\) [234]|Intel\(R\) HD Graphics [2345]/i
+const LOW_GPU_PATTERN = /SwiftShader|llvmpipe|Software|Mali-4|Adreno \(TM\) [23]/i
 
 let cachedMeta: DeviceHardwareMeta | null = null
 
@@ -140,11 +139,10 @@ function probeHardwareMeta(): DeviceHardwareMeta {
   const { renderer: gpuRenderer, isLowGpu: isSoftwareOrLowGpu } = probeGpuRenderer()
 
   const isLow =
-    (cores <= 4 && memoryGb <= 4) ||
     memoryGb <= 2 ||
+    cores <= 2 ||
     isSoftwareOrLowGpu ||
-    isTV ||
-    (deviceClass === 'phone' && cores <= 4)
+    isTV
 
   const isHigh = !isLow && cores >= 8 && memoryGb >= 8 && !isSoftwareOrLowGpu && !isTouch
 
@@ -178,12 +176,12 @@ export function buildProfileForTier(
     return {
       ...meta,
       activeTier: 'low',
-      cameraWidth: 320,
-      cameraHeight: 240,
+      cameraWidth: 640,
+      cameraHeight: 360,
       cameraFps: 24,
       numHands: 1,
-      minInferenceIntervalMs: 50,
-      preferCpuDelegate: meta.isSoftwareOrLowGpu,
+      minInferenceIntervalMs: 0,
+      preferCpuDelegate: false,
       arMaxDpr: 1.0,
       arGlowMode: 'fast',
       studioMaxDpr: 1.0,
@@ -197,13 +195,13 @@ export function buildProfileForTier(
     return {
       ...meta,
       activeTier: 'high',
-      cameraWidth: 640,
-      cameraHeight: 480,
+      cameraWidth: 1280,
+      cameraHeight: 720,
       cameraFps: 30,
       numHands: 2,
       minInferenceIntervalMs: 0,
       preferCpuDelegate: false,
-      arMaxDpr: 1.5,
+      arMaxDpr: 1.75,
       arGlowMode: 'full',
       studioMaxDpr: 2.0,
       studioEnableBloom: true,
@@ -212,18 +210,17 @@ export function buildProfileForTier(
     }
   }
 
-  // medium tier (mid-range phones, tablets, standard laptops)
-  const isCompactMobile = meta.deviceClass === 'phone' || meta.deviceClass === 'tablet'
+  // medium tier (standard Windows/Mac laptops, mid-range phones & tablets)
   return {
     ...meta,
     activeTier: 'medium',
-    cameraWidth: isCompactMobile ? 480 : 640,
-    cameraHeight: isCompactMobile ? 360 : 480,
+    cameraWidth: 960,
+    cameraHeight: 540,
     cameraFps: 30,
     numHands: 2,
-    minInferenceIntervalMs: isCompactMobile ? 33 : 20,
+    minInferenceIntervalMs: 0,
     preferCpuDelegate: false,
-    arMaxDpr: 1.25,
+    arMaxDpr: 1.5,
     arGlowMode: 'medium',
     studioMaxDpr: 1.5,
     studioEnableBloom: true,

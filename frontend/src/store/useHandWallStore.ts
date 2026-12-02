@@ -133,6 +133,7 @@ interface HandWallState {
   hasDetectedHandOnce: boolean
   arZoom: number
   studioZoom: number
+  cameraBrightness: number
   gpuDelegate: 'GPU' | 'CPU'
   lowLightActive: boolean
   browserCamActive: boolean
@@ -219,6 +220,10 @@ interface HandWallState {
   zoomIn: (step?: number) => void
   zoomOut: (step?: number) => void
   resetZoom: () => void
+  setCameraBrightness: (brightness: number) => void
+  increaseBrightness: (step?: number) => void
+  decreaseBrightness: (step?: number) => void
+  resetBrightness: () => void
   setBrowserCamState: (active: boolean, error?: string | null, delegate?: 'GPU' | 'CPU') => void
   setLowLightActive: (v: boolean) => void
 
@@ -384,7 +389,8 @@ export const useHandWallStore = create<HandWallState>()(
     hasDetectedHandOnce: false,
     arZoom: 1.0,
     studioZoom: 1.0,
-    gpuDelegate: initialDeviceProfile.preferCpuDelegate ? 'CPU' : 'GPU',
+    cameraBrightness: 1.0,
+    gpuDelegate: 'GPU',
     lowLightActive: false,
     browserCamActive: false,
     browserCamError: null,
@@ -430,8 +436,8 @@ export const useHandWallStore = create<HandWallState>()(
     smoothingPreset: 'balanced',
     minCutoff: 1.6,
     beta: 0.05,
-    pinchThreshold: 0.22,
-    lowLightBoost: true,
+    pinchThreshold: 0.24,
+    lowLightBoost: false,
 
     // UI
     showHandRig: true,
@@ -547,24 +553,35 @@ export const useHandWallStore = create<HandWallState>()(
           redoHistory: [],
         }
       }),
-    setArZoom: (v) => set({ arZoom: Math.max(1.0, Math.min(2.6, Number(v.toFixed(2)))) }),
+    setArZoom: (v) => set({ arZoom: Math.max(0.4, Math.min(2.5, Number(v.toFixed(2)))) }),
     setStudioZoom: (v) => set({ studioZoom: Math.max(0.4, Math.min(2.5, Number(v.toFixed(2)))) }),
     zoomIn: (step) =>
       set((s) =>
         s.viewMode === 'ar' && !s.arInspectOrbit
-          ? { arZoom: Math.min(2.6, Number((s.arZoom + (step ?? 0.15)).toFixed(2))) }
+          ? { arZoom: Math.min(2.5, Number((s.arZoom + (step ?? 0.1)).toFixed(2))) }
           : { studioZoom: Math.min(2.5, Number((s.studioZoom + (step ?? 0.2)).toFixed(2))) }
       ),
     zoomOut: (step) =>
       set((s) =>
         s.viewMode === 'ar' && !s.arInspectOrbit
-          ? { arZoom: Math.max(1.0, Number((s.arZoom - (step ?? 0.15)).toFixed(2))) }
+          ? { arZoom: Math.max(0.4, Number((s.arZoom - (step ?? 0.1)).toFixed(2))) }
           : { studioZoom: Math.max(0.4, Number((s.studioZoom - (step ?? 0.2)).toFixed(2))) }
       ),
     resetZoom: () =>
       set((s) =>
         s.viewMode === 'ar' && !s.arInspectOrbit ? { arZoom: 1.0 } : { studioZoom: 1.0 }
       ),
+    setCameraBrightness: (v) =>
+      set({ cameraBrightness: Math.max(0.4, Math.min(1.8, Number(v.toFixed(2)))) }),
+    increaseBrightness: (step = 0.1) =>
+      set((s) => ({
+        cameraBrightness: Math.min(1.8, Number((s.cameraBrightness + step).toFixed(2))),
+      })),
+    decreaseBrightness: (step = 0.1) =>
+      set((s) => ({
+        cameraBrightness: Math.max(0.4, Number((s.cameraBrightness - step).toFixed(2))),
+      })),
+    resetBrightness: () => set({ cameraBrightness: 1.0 }),
     setBrowserCamState: (active, error = null, delegate) =>
       set((s) => ({
         browserCamActive: active,
