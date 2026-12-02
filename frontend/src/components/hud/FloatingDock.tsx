@@ -20,7 +20,7 @@ import {
   Paintbrush,
   Keyboard,
 } from 'lucide-react'
-import { useHandWallStore } from '@/store/useHandWallStore'
+import { useHandWallStore, type ColorShapeType } from '@/store/useHandWallStore'
 import { NEON_PALETTE, type ToolMode } from '@/types/handwall'
 import { getRenderedVideoRect } from '@/vision/coordinateMapper'
 
@@ -54,12 +54,25 @@ const TOOL_OPTIONS: ReadonlyArray<{
   { id: 'keyboard', label: 'Type', tip: 'Floating Air Keyboard', Icon: Keyboard },
 ]
 
+const COLOR_SHAPES: ReadonlyArray<{
+  id: ColorShapeType
+  label: string
+  symbol: string
+}> = [
+  { id: 'circle', label: 'Circle', symbol: '○' },
+  { id: 'square', label: 'Square', symbol: '□' },
+  { id: 'star', label: 'Star', symbol: '☆' },
+  { id: 'heart', label: 'Heart', symbol: '♡' },
+]
+
 export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: FloatingDockProps) {
   const {
     activeColor,
     setColor,
     toolMode,
     setToolMode,
+    keyboardOpen,
+    stampColorShape,
     brushSize,
     setBrushSize,
     bloomIntensity,
@@ -110,13 +123,31 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
     }
   }
 
+  const triggerBlobDownload = (blob: Blob | null, fileName: string) => {
+    if (!blob) {
+      showToast('Download failed — try again')
+      return
+    }
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = fileName
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    showToast('Downloaded PNG!')
+  }
+
   const handleExportPng = () => {
     const arCanvas = arCanvasRef?.current ?? null
     const glCanvas = glRef.current?.domElement ?? null
     const overlayCanvas = viewMode === 'ar' && !arInspectOrbit ? arCanvas : glCanvas ?? arCanvas
     if (!overlayCanvas) return
 
-    let dataUrl: string | null = null
+    const fileName = `handwall-${Date.now()}.png`
+
     try {
       const videoEl = videoRef?.current
       const cw = Math.max(1, overlayCanvas.width)
@@ -159,26 +190,58 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
           ctx.globalCompositeOperation = overlayCanvas === arCanvas ? 'source-over' : 'screen'
           ctx.drawImage(overlayCanvas, 0, 0, cw, ch)
           ctx.globalCompositeOperation = 'source-over'
-          dataUrl = outCanvas.toDataURL('image/png')
+
+          outCanvas.toBlob((blob) => {
+            if (blob) {
+              triggerBlobDownload(blob, fileName)
+            } else {
+              overlayCanvas.toBlob((fallbackBlob) => triggerBlobDownload(fallbackBlob, fileName), 'image/png')
+            }
+          }, 'image/png')
+          return
         }
       }
     } catch {
-      dataUrl = null
+      // Fallback directly to overlayCanvas blob
     }
 
-    if (!dataUrl) {
-      dataUrl = overlayCanvas.toDataURL('image/png')
-    }
-
-    const link = document.createElement('a')
-    link.href = dataUrl
-    link.download = `handwall-${viewMode}-${Date.now()}.png`
-    link.click()
-    showToast(viewMode === 'ar' ? 'Exported AR HD PNG' : 'Exported HD PNG')
+    overlayCanvas.toBlob((blob) => triggerBlobDownload(blob, fileName), 'image/png')
   }
 
   return (
     <div className="fixed safe-bottom inset-x-0 z-50 flex flex-col items-center px-2 sm:px-4 pointer-events-none">
+      {/* Quick Neon Coloring Shapes Outline Bar when Color Mode is active */}
+      <AnimatePresence>
+        {toolMode === 'color' && !keyboardOpen && !mobileToolsOpen && (
+          <motion.div
+            className="pointer-events-auto mb-2 glass-panel-sm px-2.5 py-1.5 flex items-center gap-1.5 border border-cyan-400/25 shadow-[0_0_24px_rgba(0,240,255,0.12)]"
+            initial={{ opacity: 0, y: 8, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.96 }}
+          >
+            <span className="font-mono text-[10px] text-muted-slate px-1 hidden sm:inline">
+              SHAPES:
+            </span>
+            {COLOR_SHAPES.map(({ id, label, symbol }) => (
+              <button
+                type="button"
+                key={id}
+                data-hand-clickable="true"
+                onClick={() => {
+                  stampColorShape(id)
+                  showToast(`Stamped ${label} — color inside!`)
+                }}
+                aria-label={`Stamp ${label} outline to color inside`}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-white/[0.06] border border-white/15 text-primary-text hover:bg-cyan-500/20 hover:border-neon-cyan/50 transition-all"
+              >
+                <span className="text-neon-cyan text-xs leading-none">{symbol}</span>
+                <span>{label}</span>
+              </button>
+            ))}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Mobile expandable Tools / Brush / Bloom / Zoom popover */}
       <AnimatePresence>
         {mobileToolsOpen && (

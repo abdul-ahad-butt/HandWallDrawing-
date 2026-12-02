@@ -25,6 +25,7 @@ import {
   mapVideoToViewportNormalized,
   normalizedViewportToARWorld,
 } from '@/utils/arProjection'
+import { screenPxToCanonicalNormalized } from '@/vision/coordinateMapper'
 
 // --- High-frequency mutable refs (never trigger React re-renders) ---
 export const liveRefs = {
@@ -101,6 +102,7 @@ export interface ShatterBurstItem {
 }
 
 export type DrawerTab = 'gestures' | 'calibration' | 'sessions'
+export type ColorShapeType = 'circle' | 'square' | 'star' | 'heart'
 
 type HistoryEntry = { type: 'stroke'; item: Stroke3D } | { type: 'stamp'; item: TextStamp }
 
@@ -112,6 +114,7 @@ interface HandWallState {
   fistClearEnabled: boolean
   handLockState: HandLockState
   gestureState: HandGestureState
+  hasDetectedHandOnce: boolean
   arZoom: number
   studioZoom: number
   gpuDelegate: 'GPU' | 'CPU'
@@ -181,6 +184,8 @@ interface HandWallState {
   setFistClearEnabled: (v: boolean) => void
   setHandLockState: (state: HandLockState) => void
   setGestureState4: (state: HandGestureState) => void
+  setHasDetectedHandOnce: (v: boolean) => void
+  stampColorShape: (shape: ColorShapeType) => void
   setArZoom: (zoom: number) => void
   setStudioZoom: (zoom: number) => void
   zoomIn: (step?: number) => void
@@ -250,6 +255,82 @@ function sampleBurstPoints(strokes: Stroke3D[], maxTotal = 256): ShatterBurstIte
   })
 }
 
+let shapeSeq = 0
+
+function samplePolyline(vertices: ReadonlyArray<{ px: number; py: number }>, stepsPerSeg: number) {
+  const out: Array<{ px: number; py: number }> = []
+  for (let i = 0; i < vertices.length - 1; i++) {
+    const a = vertices[i]
+    const b = vertices[i + 1]
+    for (let s = 0; s < stepsPerSeg; s++) {
+      const t = s / stepsPerSeg
+      out.push({ px: a.px + (b.px - a.px) * t, py: a.py + (b.py - a.py) * t })
+    }
+  }
+  if (vertices.length > 0) {
+    out.push(vertices[vertices.length - 1])
+  }
+  return out
+}
+
+function buildColorShapePxPoints(
+  shape: ColorShapeType,
+  viewW: number,
+  viewH: number
+): Array<{ px: number; py: number }> {
+  const cx = viewW * 0.5
+  const cy = viewH * 0.44
+  const r = Math.max(72, Math.min(viewW, viewH) * 0.21)
+
+  if (shape === 'circle') {
+    const pts: Array<{ px: number; py: number }> = []
+    const steps = 48
+    for (let i = 0; i <= steps; i++) {
+      const th = (i / steps) * Math.PI * 2
+      pts.push({ px: cx + Math.cos(th) * r, py: cy + Math.sin(th) * r })
+    }
+    return pts
+  }
+
+  if (shape === 'square') {
+    const corners = [
+      { px: cx - r, py: cy - r },
+      { px: cx + r, py: cy - r },
+      { px: cx + r, py: cy + r },
+      { px: cx - r, py: cy + r },
+      { px: cx - r, py: cy - r },
+    ]
+    return samplePolyline(corners, 8)
+  }
+
+  if (shape === 'star') {
+    const outerR = r * 1.06
+    const innerR = outerR * 0.43
+    const vertices: Array<{ px: number; py: number }> = []
+    for (let i = 0; i <= 10; i++) {
+      const th = -Math.PI / 2 + (i * Math.PI) / 5
+      const rad = i % 2 === 0 ? outerR : innerR
+      vertices.push({ px: cx + Math.cos(th) * rad, py: cy + Math.sin(th) * rad })
+    }
+    return samplePolyline(vertices, 5)
+  }
+
+  // Heart outline
+  const pts: Array<{ px: number; py: number }> = []
+  const steps = 64
+  const scale = r / 15.5
+  for (let i = 0; i <= steps; i++) {
+    const t = (i / steps) * Math.PI * 2
+    const hx = 16 * Math.pow(Math.sin(t), 3)
+    const hy = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t))
+    pts.push({
+      px: cx + hx * scale,
+      py: cy + (hy + 2.2) * scale,
+    })
+  }
+  return pts
+}
+
 const isMobileViewport = () =>
   typeof window !== 'undefined' && window.innerWidth < 768
 
@@ -262,7 +343,8 @@ export const useHandWallStore = create<HandWallState>()(
     fistClearEnabled: false,
     handLockState: 'WAITING_FOR_HAND',
     gestureState: 'NO_HAND',
-    arZoom: 0.85,
+    hasDetectedHandOnce: false,
+    arZoom: 1.0,
     studioZoom: 1.0,
     gpuDelegate: 'GPU',
     lowLightActive: false,
@@ -306,7 +388,7 @@ export const useHandWallStore = create<HandWallState>()(
     smoothingPreset: 'balanced',
     minCutoff: 1.6,
     beta: 0.05,
-    pinchThreshold: 0.28,
+    pinchThreshold: 0.22,
     lowLightBoost: true,
 
     // UI
@@ -330,24 +412,55 @@ export const useHandWallStore = create<HandWallState>()(
     toggleArInspectOrbit: () => set((s) => ({ arInspectOrbit: !s.arInspectOrbit })),
     setFistClearEnabled: (fistClearEnabled) => set({ fistClearEnabled }),
     setHandLockState: (handLockState) => set({ handLockState }),
-    setGestureState4: (gestureState) => set({ gestureState }),
-    setArZoom: (v) => set({ arZoom: Math.max(0.4, Math.min(3.0, Number(v.toFixed(2)))) }),
+    setGestureState4: (gestureState) =>
+      set((s) => ({
+        gestureState,
+        hasDetectedHandOnce: s.hasDetectedHandOnce || gestureState !== 'NO_HAND',
+      })),
+    setHasDetectedHandOnce: (hasDetectedHandOnce) => set({ hasDetectedHandOnce }),
+    stampColorShape: (shape) =>
+      set((s) => {
+        const vw = typeof window !== 'undefined' ? Math.max(1, window.innerWidth) : 1280
+        const vh = typeof window !== 'undefined' ? Math.max(1, window.innerHeight) : 720
+        const effectiveZoom = s.viewMode === 'ar' && !s.arInspectOrbit ? s.arZoom : 1.0
+        const pxPts = buildColorShapePxPoints(shape, vw, vh)
+        const points: StrokePoint[] = pxPts.map((pt) => {
+          const canon = screenPxToCanonicalNormalized(pt.px, pt.py, effectiveZoom, vw, vh)
+          const w = normalizedViewportToARWorld(canon.nx, canon.ny, 0, vw, vh)
+          return { x: w.x, y: w.y, z: w.z, nx: canon.nx, ny: canon.ny, v: 0.25 }
+        })
+        const stroke: Stroke3D = {
+          id: `shape-${shape}-${Date.now()}-${++shapeSeq}`,
+          color: s.activeColor,
+          points,
+          brushSize: 0.016,
+          strokeKind: 'neon',
+          createdAt: Date.now(),
+        }
+        return {
+          strokes: [...s.strokes, stroke],
+          undoHistory: [...s.undoHistory, { type: 'stroke', item: stroke }],
+          redoStack: [],
+          redoHistory: [],
+        }
+      }),
+    setArZoom: (v) => set({ arZoom: Math.max(1.0, Math.min(2.6, Number(v.toFixed(2)))) }),
     setStudioZoom: (v) => set({ studioZoom: Math.max(0.4, Math.min(2.5, Number(v.toFixed(2)))) }),
     zoomIn: (step) =>
       set((s) =>
         s.viewMode === 'ar' && !s.arInspectOrbit
-          ? { arZoom: Math.min(3.0, Number((s.arZoom + (step ?? 0.15)).toFixed(2))) }
+          ? { arZoom: Math.min(2.6, Number((s.arZoom + (step ?? 0.15)).toFixed(2))) }
           : { studioZoom: Math.min(2.5, Number((s.studioZoom + (step ?? 0.2)).toFixed(2))) }
       ),
     zoomOut: (step) =>
       set((s) =>
         s.viewMode === 'ar' && !s.arInspectOrbit
-          ? { arZoom: Math.max(0.4, Number((s.arZoom - (step ?? 0.15)).toFixed(2))) }
+          ? { arZoom: Math.max(1.0, Number((s.arZoom - (step ?? 0.15)).toFixed(2))) }
           : { studioZoom: Math.max(0.4, Number((s.studioZoom - (step ?? 0.2)).toFixed(2))) }
       ),
     resetZoom: () =>
       set((s) =>
-        s.viewMode === 'ar' && !s.arInspectOrbit ? { arZoom: 0.85 } : { studioZoom: 1.0 }
+        s.viewMode === 'ar' && !s.arInspectOrbit ? { arZoom: 1.0 } : { studioZoom: 1.0 }
       ),
     setBrowserCamState: (active, error = null, delegate) =>
       set((s) => ({

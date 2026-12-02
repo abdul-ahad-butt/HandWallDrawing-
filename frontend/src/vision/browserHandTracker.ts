@@ -57,12 +57,13 @@ const RING_TIP = 16
 const PINKY_PIP = 18
 const PINKY_TIP = 20
 
-const MAX_JUMP_NORM = 0.12 // 12% viewport jump break protection
-const NO_HAND_DEBOUNCE_MS = 400 // Continuous absence needed before emitting NO_HAND
-const MID_STROKE_OCCLUSION_MS = 180 // Brief dim-light dropout grace mid-stroke
-const PINCH_ENTER_RATIO = 0.28 // Tight "pencil-grab" pinch (thumb + index touching)
-const PINCH_EXIT_RATIO = 0.38 // Clean hysteresis exit
-const WRITE_MIN_PINCH_RATIO = 0.36
+const MAX_JUMP_NORM = 0.18 // Brisk stroke protection without splitting smooth circles/letters
+const NO_HAND_DEBOUNCE_MS = 800 // Generous absence debounce so brief dim-light dips never reset tracking
+const MID_STROKE_OCCLUSION_MS = 240 // Mid-stroke continuity buffer during fast drawing
+const PINCH_ENTER_RATIO = 0.22 // Tight intentional "pencil-grab" pinch (thumb + index tips touching)
+const PINCH_EXIT_RATIO = 0.32 // Clean hysteresis exit
+const PINCH_MAX_DY = 0.055 // Thumb & index tips must be near the same vertical height
+const WRITE_MIN_PINCH_RATIO = 0.24 // Pointing a single finger toward camera won't hijack into Cursor Pinch
 
 function dist2d(a: LandmarkPoint, b: LandmarkPoint): number {
   return Math.hypot(a.x - b.x, a.y - b.y)
@@ -233,17 +234,13 @@ export class ARHandGestureProcessor {
     const wrist = smoothed[WRIST]
     const palmScale = Math.max(dist2d(wrist, smoothed[MIDDLE_MCP]), 0.04)
 
-    // Pinch detection with strict hysteresis (< enter, > 0.48 exit)
+    // Pinch vs Single-Finger posture checks with Rule A / Rule B / Rule C separation
     const thumbTip = smoothed[THUMB_TIP]
     const indexTip = smoothed[INDEX_TIP]
+    const indexPip = smoothed[INDEX_PIP]
     const pinchDist = dist2d(thumbTip, indexTip)
     const pinchRatio = Number((pinchDist / palmScale).toFixed(3))
 
-    const enterPinch = Math.min(PINCH_ENTER_RATIO, opts.pinchThreshold || PINCH_ENTER_RATIO)
-    const exitPinch = Math.max(PINCH_EXIT_RATIO, enterPinch + 0.10)
-    this.isPinching = this.isPinching ? pinchRatio <= exitPinch : pinchRatio < enterPinch
-
-    // Smooth pinch cursor midpoint with dedicated OneEuroFilter(1.4, 0.04)
     const rawMidX = (thumbTip.x + indexTip.x) * 0.5
     const rawMidY = (thumbTip.y + indexTip.y) * 0.5
     const rawMidZ = (thumbTip.z + indexTip.z) * 0.5
@@ -251,10 +248,9 @@ export class ARHandGestureProcessor {
     const pinchCursorMirrored: LandmarkPoint = { x: cx, y: cy, z: cz }
     this.prevCursorMirrored = pinchCursorMirrored
 
-    // Finger posture checks (strictly excluding fists & 2-finger open states from drawing)
     const idxDistTip = dist2d(wrist, indexTip)
-    const idxDistPip = dist2d(wrist, smoothed[INDEX_PIP])
-    const idxPipAngle = angleDeg2d(smoothed[INDEX_MCP], smoothed[INDEX_PIP], smoothed[INDEX_DIP])
+    const idxDistPip = dist2d(wrist, indexPip)
+    const idxPipAngle = angleDeg2d(smoothed[INDEX_MCP], indexPip, smoothed[INDEX_DIP])
 
     const midDistTip = dist2d(wrist, smoothed[MIDDLE_TIP])
     const midDistPip = dist2d(wrist, smoothed[MIDDLE_PIP])
@@ -262,12 +258,40 @@ export class ARHandGestureProcessor {
     const pnkExtended = dist2d(wrist, smoothed[PINKY_TIP]) > dist2d(wrist, smoothed[PINKY_PIP]) * 1.12
     const thumbExtended = dist2d(wrist, thumbTip) > palmScale * 1.05
 
-    const indexExtended = idxDistTip > idxDistPip * 1.15 && idxPipAngle > 138.0
-    const middleCurled = midDistTip < midDistPip * 1.10
-    const middleExtended = midDistTip > midDistPip * 1.12
+    // Rule A: Index pointing straight up (never hijacked by foreshortened thumb pinch)
+    const indexUp =
+      indexTip.y < indexPip.y - 0.035 &&
+      idxDistTip > idxDistPip * 1.12
+    const indexExtended = indexUp || (idxDistTip > idxDistPip * 1.15 && idxPipAngle > 138.0)
+    const middleCurled = midDistTip < midDistPip * 1.12
+    const middleExtended = midDistTip > midDistPip * 1.14
+    const twoPlusFingersUp =
+      (indexExtended && middleExtended) ||
+      (indexExtended && rngExtended) ||
+      (indexExtended && pnkExtended) ||
+      (middleExtended && rngExtended)
     this.fingerStates = [thumbExtended, indexExtended, middleExtended, rngExtended, pnkExtended]
 
-    // Jump-spike guard (> 12% viewport width in 1 frame while writing)
+    // Rule B: Intentional thumb + index tips touching at same height (and NOT index pointing straight up)
+    const enterPinch = Math.min(PINCH_ENTER_RATIO, opts.pinchThreshold || PINCH_ENTER_RATIO)
+    const exitPinch = Math.max(PINCH_EXIT_RATIO, enterPinch + 0.1)
+    const tipHeightDiff = Math.abs(thumbTip.y - indexTip.y)
+    const canStartPinch = !indexUp && pinchRatio < enterPinch && tipHeightDiff < PINCH_MAX_DY
+    const canKeepPinch =
+      this.isPinching && !indexUp && pinchRatio <= exitPinch && tipHeightDiff < PINCH_MAX_DY + 0.025
+
+    // Rule A overrides Rule B whenever single index finger is clearly pointing up
+    const singleFingerRuleA = indexUp && middleCurled && !rngExtended && pinchRatio > WRITE_MIN_PINCH_RATIO
+    const singleFingerHorizontal =
+      !singleFingerRuleA &&
+      !canStartPinch &&
+      !canKeepPinch &&
+      indexExtended &&
+      middleCurled &&
+      !twoPlusFingersUp &&
+      pinchRatio > 0.3
+
+    // Jump-spike guard while writing
     let spikeRejected = false
     if (this.prevTipMirrored && this.currentState === 'DRAWING_SINGLE_FINGER') {
       const jump = Math.hypot(indexTip.x - this.prevTipMirrored.x, indexTip.y - this.prevTipMirrored.y)
@@ -275,17 +299,25 @@ export class ARHandGestureProcessor {
         spikeRejected = true
       }
     }
-    this.prevTipMirrored = indexTip
+    if (!spikeRejected) {
+      this.prevTipMirrored = indexTip
+    }
 
-    // Mutually exclusive 4-state decision
+    // Mutually exclusive 4-state decision (Rule A -> Rule B -> Rule C)
     let nextState: HandGestureState = 'HAND_DETECTED_IDLE'
 
-    if (this.isPinching) {
-      // Entering CURSOR_PINCH immediately ends any active drawing stroke
+    if (singleFingerRuleA) {
+      this.isPinching = false
+      nextState = spikeRejected ? 'HAND_DETECTED_IDLE' : 'DRAWING_SINGLE_FINGER'
+    } else if (canStartPinch || canKeepPinch) {
+      this.isPinching = true
       nextState = 'CURSOR_PINCH'
-    } else if (indexExtended && middleCurled && pinchRatio > WRITE_MIN_PINCH_RATIO) {
+    } else if (singleFingerHorizontal) {
+      this.isPinching = false
       nextState = spikeRejected ? 'HAND_DETECTED_IDLE' : 'DRAWING_SINGLE_FINGER'
     } else {
+      // Rule C: Closed fist or 2+ fingers extended -> strictly HAND_DETECTED_IDLE
+      this.isPinching = false
       nextState = 'HAND_DETECTED_IDLE'
     }
 

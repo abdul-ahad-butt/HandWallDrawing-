@@ -6,12 +6,12 @@ const _upAxis = new THREE.Vector3()
 const _forwardAxis = new THREE.Vector3()
 
 /**
- * Compute exact rendered object-contain video rectangle inside the viewport,
- * accounting for arZoom transform around the viewport center (0.40x - 3.00x).
+ * Compute exact rendered object-cover video rectangle inside the full viewport,
+ * accounting for arZoom center transform (1.00x - 2.60x) so there are zero black bars.
  */
 export function getRenderedVideoRect(
   videoEl: HTMLVideoElement | null,
-  arZoom = 0.85,
+  arZoom = 1.0,
   viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280,
   viewportH = typeof window !== 'undefined' ? window.innerHeight : 720
 ): VideoDisplayRect {
@@ -28,21 +28,22 @@ export function getRenderedVideoRect(
     const videoAspect = videoEl.videoWidth / videoEl.videoHeight
     const boxAspect = boxW / Math.max(1, boxH)
 
+    // object-cover: fill BOTH dimensions of the stage box without black bars
     if (videoAspect > boxAspect) {
-      const renderedH = boxW / videoAspect
+      const renderedW = boxH * videoAspect
       return {
-        left: boxLeft,
-        top: boxTop + (boxH - renderedH) * 0.5,
-        width: boxW,
-        height: renderedH,
+        left: boxLeft + (boxW - renderedW) * 0.5,
+        top: boxTop,
+        width: renderedW,
+        height: boxH,
       }
     }
-    const renderedW = boxH * videoAspect
+    const renderedH = boxW / videoAspect
     return {
-      left: boxLeft + (boxW - renderedW) * 0.5,
-      top: boxTop,
-      width: renderedW,
-      height: boxH,
+      left: boxLeft,
+      top: boxTop + (boxH - renderedH) * 0.5,
+      width: boxW,
+      height: renderedH,
     }
   }
 
@@ -62,8 +63,9 @@ export function rawToMirrored(lm: LandmarkPoint): { mx: number; y: number; z: nu
 
 /**
  * Map mirrored normalized coordinates [0..1] to live viewport pixels.
- * When expandEdgeForCursor is enabled (CURSOR_PINCH), gently expands [0.06..0.94] -> [0..1]
- * across the full viewport so the pinch cursor effortlessly reaches every UI button & key.
+ * When expandEdgeForCursor is enabled (CURSOR_PINCH / 1-finger Air Keyboard pointer),
+ * maps the ergonomic reach zone ([0.12..0.88] X, [0.12..0.84] Y) across 100% of
+ * window.innerWidth x window.innerHeight so the cursor easily reaches both Top Bar and Bottom Dock.
  */
 export function toScreenPx(
   mx: number,
@@ -85,13 +87,11 @@ export function toScreenPx(
   )
 
   if (options?.expandEdgeForCursor) {
-    const margin = 0.06
-    const span = 1.0 - margin * 2
-    const rx = Math.max(0, Math.min(1, (mx - margin) / span))
-    const ry = Math.max(0, Math.min(1, (y - margin) / span))
+    const normX = Math.max(0, Math.min(1, (mx - 0.12) / 0.76))
+    const normY = Math.max(0, Math.min(1, (y - 0.12) / 0.72))
     return {
-      x: Math.max(4, Math.min(vw - 4, rx * vw)),
-      y: Math.max(4, Math.min(vh - 4, ry * vh)),
+      x: Math.max(2, Math.min(vw - 2, normX * vw)),
+      y: Math.max(2, Math.min(vh - 2, normY * vh)),
     }
   }
 

@@ -34,7 +34,7 @@ const HAND_CONNECTIONS: ReadonlyArray<[number, number]> = [
 ]
 const TIP_SET = new Set([4, 8, 12, 16, 20])
 const AR_VISIBLE_HEIGHT = 2 * Math.tan((45 * Math.PI) / 360) * 5
-const MAX_HAND_JUMP_NORM = 0.12
+const MAX_HAND_JUMP_NORM = 0.18
 
 function brushWorldToPx(brushSize: number, viewportH: number): number {
   return Math.max(2.5, ((brushSize * 2) / AR_VISIBLE_HEIGHT) * viewportH)
@@ -382,7 +382,7 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
         viewH
       )
 
-      const drawingAllowed = st.toolMode !== 'keyboard'
+      const drawingAllowed = st.toolMode !== 'keyboard' && !st.keyboardOpen
       const drawingNow =
         drawingAllowed &&
         ((usingHand && liveRefs.gestureState === 'DRAWING_SINGLE_FINGER') ||
@@ -538,6 +538,7 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
 
       // --- 3. Crisp Pen-State Reticle ---
       const showPenReticle =
+        !st.keyboardOpen &&
         liveRefs.gestureState !== 'CURSOR_PINCH' &&
         (usingHand || pointerInsideRef.current || pointerDownRef.current)
 

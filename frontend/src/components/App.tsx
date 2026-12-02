@@ -50,13 +50,14 @@ function StatusBanner() {
   const toggleMouseMode = useHandWallStore((s) => s.toggleMouseMode)
   const dismissed = useHandWallStore((s) => s.statusBannerDismissed)
   const dismiss = useHandWallStore((s) => s.dismissStatusBanner)
+  const hasDetectedHandOnce = useHandWallStore((s) => s.hasDetectedHandOnce)
 
   if (dismissed) return null
 
   if (trackingEngine === 'browser_gpu') {
     if (browserCamActive && !mouseMode) {
-      // Strictly synced to debounced 4-state gestureState (NO_HAND only after >400ms total absence)
-      if (gestureState === 'NO_HAND') {
+      // Show initial "Show your hand..." onboarding banner ONLY before first detection
+      if (gestureState === 'NO_HAND' && !hasDetectedHandOnce) {
         return (
           <div className="fixed top-16 sm:top-20 inset-x-0 z-40 flex justify-center px-3 pointer-events-none">
             <div
@@ -237,7 +238,11 @@ export function App() {
       liveRefs.handDetected = res.gestureState !== 'NO_HAND'
       liveRefs.tipMirrored = res.tipMirrored
       liveRefs.pinchCursorMirrored = res.pinchCursorMirrored
-      liveRefs.isDrawing = !store.mouseMode && res.gestureState === 'DRAWING_SINGLE_FINGER'
+      liveRefs.isDrawing =
+        !store.mouseMode &&
+        !store.keyboardOpen &&
+        store.toolMode !== 'keyboard' &&
+        res.gestureState === 'DRAWING_SINGLE_FINGER'
 
       // Immediately commit active stroke if entering CURSOR_PINCH or hit jump-spike
       if (
@@ -535,7 +540,7 @@ export function App() {
         viewMode === 'ar' ? 'bg-black' : 'bg-obsidian'
       }`}
     >
-      {/* Wide uncropped object-contain camera video layer blended smoothly with hardware & stage zoom */}
+      {/* Full-screen edge-to-edge object-cover AR camera layer with zero black bars */}
       {trackingEngine === 'browser_gpu' && (
         <video
           ref={videoRef}
@@ -543,7 +548,7 @@ export function App() {
           muted
           autoPlay
           aria-label="Live AR camera feed"
-          className={`fixed inset-0 w-full h-full object-contain z-0 pointer-events-none transition-[opacity,transform] duration-75 ease-out ${
+          className={`fixed inset-0 w-full h-full object-cover z-0 pointer-events-none transition-[opacity,transform] duration-75 ease-out ${
             viewMode === 'ar' ? 'opacity-100' : 'opacity-0'
           }`}
           style={{
@@ -559,7 +564,7 @@ export function App() {
         <img
           src="/api/video/feed"
           alt="Live Python AR camera feed"
-          className="fixed inset-0 w-full h-full object-contain z-0 pointer-events-none transition-transform duration-75 ease-out"
+          className="fixed inset-0 w-full h-full object-cover z-0 pointer-events-none transition-transform duration-75 ease-out"
           style={{ transform: `scale(${arZoom})`, transformOrigin: 'center center' }}
         />
       )}

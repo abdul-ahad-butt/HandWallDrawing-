@@ -48,6 +48,7 @@ export function TopStatusBar() {
   const gesture = useHandWallStore((s) => s.gesture)
   const holdProgress = useHandWallStore((s) => s.holdProgress)
   const gestureState = useHandWallStore((s) => s.gestureState)
+  const keyboardOpen = useHandWallStore((s) => s.keyboardOpen)
   const toggleGestureGuide = useHandWallStore((s) => s.toggleGestureGuide)
 
   const [browserFps, setBrowserFps] = useState(0)
@@ -66,7 +67,10 @@ export function TopStatusBar() {
   const engineLabel = isBrowserEngine ? gpuDelegate : 'PyCV'
 
   const useFourStateBadge = isBrowserEngine && camReady && !mouseMode
-  const stateMeta = STATE_DISPLAY[gestureState]
+  const isAirTyping = useFourStateBadge && keyboardOpen && gestureState !== 'NO_HAND' && gestureState !== 'CURSOR_PINCH'
+  const stateMeta = isAirTyping
+    ? { color: '#00F0FF', shortLabel: '⌨️ Air Typing', fullLabel: '⌨️ Air Typing (1 Finger)' }
+    : STATE_DISPLAY[gestureState]
   const badgeColor = useFourStateBadge ? stateMeta.color : GESTURE_COLORS[gesture]
 
   return (
