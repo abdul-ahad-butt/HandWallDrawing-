@@ -553,7 +553,7 @@ export const useHandWallStore = create<HandWallState>()(
           redoHistory: [],
         }
       }),
-    setArZoom: (v) => set({ arZoom: Math.max(0.4, Math.min(2.5, Number(v.toFixed(2)))) }),
+    setArZoom: (v) => set({ arZoom: Math.max(0.5, Math.min(2.5, Number(v.toFixed(2)))) }),
     setStudioZoom: (v) => set({ studioZoom: Math.max(0.4, Math.min(2.5, Number(v.toFixed(2)))) }),
     zoomIn: (step) =>
       set((s) =>
@@ -564,7 +564,7 @@ export const useHandWallStore = create<HandWallState>()(
     zoomOut: (step) =>
       set((s) =>
         s.viewMode === 'ar' && !s.arInspectOrbit
-          ? { arZoom: Math.max(0.4, Number((s.arZoom - (step ?? 0.1)).toFixed(2))) }
+          ? { arZoom: Math.max(0.5, Number((s.arZoom - (step ?? 0.1)).toFixed(2))) }
           : { studioZoom: Math.max(0.4, Number((s.studioZoom - (step ?? 0.2)).toFixed(2))) }
       ),
     resetZoom: () =>
@@ -631,7 +631,15 @@ export const useHandWallStore = create<HandWallState>()(
     setGestureState: (gesture, hold) => set({ gesture, holdProgress: hold }),
     setDiagnostics: (fingerStates, pinchRatio) => set({ fingerStates, pinchRatio }),
     setLowPerfMode: (v) => set({ lowPerfMode: v }),
-    setCalibration: (partial) => set((s) => ({ ...s, ...partial })),
+    setCalibration: (partial) =>
+      set(() => {
+        const next: Partial<HandWallState> = { ...partial }
+        if (typeof partial.lowLightBoost === 'boolean') {
+          next.cameraBrightness = partial.lowLightBoost ? 1.35 : 1.0
+          next.lowLightActive = partial.lowLightBoost
+        }
+        return next
+      }),
 
     pushStroke: (stroke) =>
       set((s) => ({

@@ -7,7 +7,7 @@ const _forwardAxis = new THREE.Vector3()
 
 /**
  * Compute exact rendered object-cover video rectangle inside the full viewport,
- * accounting for arZoom center transform (1.00x - 2.60x) so there are zero black bars.
+ * accounting for live arZoom center transform (0.50x - 2.50x).
  */
 export function getRenderedVideoRect(
   videoEl: HTMLVideoElement | null,

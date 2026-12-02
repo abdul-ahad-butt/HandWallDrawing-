@@ -283,6 +283,7 @@ function drawNeonTextStamp(
 }
 
 export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
+  const keyboardOpen = useHandWallStore((s) => s.keyboardOpen)
   const localCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const activePtsRef = useRef<ActivePoint2D[]>([])
   const activeStrokeKindRef = useRef<StrokeKind>('neon')
@@ -293,6 +294,9 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
   const strokeSeqRef = useRef(0)
 
   const pointerDownRef = useRef(false)
+  const isPointerDrawingRef = useRef(false)
+  const activePointerIdRef = useRef<number | null>(null)
+  const activeTouchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map())
   const pointerInsideRef = useRef(false)
   const pointerNormRef = useRef<{ nx: number; ny: number }>({ nx: 0.5, ny: 0.5 })
   const touchPinchDistRef = useRef<number | null>(null)
@@ -365,7 +369,7 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
 
       const vRect = getRenderedVideoRect(
         videoRef?.current ?? null,
-        Math.max(1.0, st.arZoom),
+        st.arZoom,
         viewW,
         viewH
       )
@@ -379,7 +383,7 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
       }
       if (liveRefs.breakActiveStroke) {
         liveRefs.breakActiveStroke = false
-        if (wasDrawingRef.current) {
+        if (wasDrawingRef.current && !isPointerDrawingRef.current) {
           commitStroke()
         }
       }
@@ -387,7 +391,8 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
       const activeToolKind: StrokeKind =
         st.toolMode === 'sketch' ? 'sketch' : st.toolMode === 'color' ? 'color' : 'neon'
 
-      const usingHand = !st.mouseMode && liveRefs.handDetected
+      // Active pointer dragging ALWAYS takes priority over hand tracking until pointerup
+      const usingHand = !st.mouseMode && !isPointerDrawingRef.current && liveRefs.handDetected
       let screenPxX = pointerNormRef.current.nx * viewW
       let screenPxY = pointerNormRef.current.ny * viewH
       let penZ = 0
@@ -415,8 +420,8 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
       const drawingAllowed = st.toolMode !== 'keyboard' && !st.keyboardOpen
       const drawingNow =
         drawingAllowed &&
-        ((usingHand && liveRefs.gestureState === 'DRAWING_SINGLE_FINGER') ||
-          (!usingHand && liveRefs.isDrawing && pointerDownRef.current))
+        (isPointerDrawingRef.current ||
+          (usingHand && liveRefs.gestureState === 'DRAWING_SINGLE_FINGER'))
 
       if (drawingNow) {
         if (!wasDrawingRef.current) {
@@ -619,6 +624,33 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
         }
         ctx.restore()
       }
+
+      // --- 4. Crimson Fist-Hold Clear Progress Ring ---
+      if (
+        usingHand &&
+        st.fistClearEnabled &&
+        liveRefs.holdProgress > 0 &&
+        liveRefs.arMirroredLandmarks.length >= 10
+      ) {
+        const palm = liveRefs.arMirroredLandmarks[9]
+        const pPx = toScreenPx(palm.x, palm.y, vRect, { viewportW: viewW, viewportH: viewH })
+        ctx.save()
+        ctx.beginPath()
+        ctx.strokeStyle = 'rgba(255, 59, 48, 0.3)'
+        ctx.lineWidth = 4
+        ctx.arc(pPx.x, pPx.y, 26, 0, Math.PI * 2)
+        ctx.stroke()
+
+        ctx.beginPath()
+        ctx.strokeStyle = '#FF3B30'
+        ctx.shadowColor = '#FF3B30'
+        ctx.shadowBlur = 12
+        ctx.lineCap = 'round'
+        ctx.lineWidth = 4.5
+        ctx.arc(pPx.x, pPx.y, 26, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * liveRefs.holdProgress)
+        ctx.stroke()
+        ctx.restore()
+      }
     }
 
     rafId = requestAnimationFrame(renderLoop)
@@ -641,109 +673,122 @@ export function ARNeonCanvas({ arCanvasRef, videoRef }: ARNeonCanvasProps) {
     liveRefs.cursor3d = normalizedViewportToARWorld(canon.nx, canon.ny, 0, w, h)
   }
 
-  const canPointerDrive = () => {
-    const st = useHandWallStore.getState()
-    return st.toolMode !== 'keyboard' && (st.mouseMode || !liveRefs.handDetected)
+  const endPointerStroke = (e?: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e && e.pointerType === 'touch') {
+      activeTouchPointersRef.current.delete(e.pointerId)
+      if (activeTouchPointersRef.current.size < 2) {
+        touchPinchDistRef.current = null
+      }
+    }
+    if (e && activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) {
+      return
+    }
+    if (e) {
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId)
+        }
+      } catch {
+        // ignore pointer capture release error
+      }
+    }
+    activePointerIdRef.current = null
+    if (!isPointerDrawingRef.current && !pointerDownRef.current) return
+    isPointerDrawingRef.current = false
+    pointerDownRef.current = false
+    liveRefs.isDrawing = false
+    liveRefs.gesture = 'IDLE'
+    useHandWallStore.getState().setGestureState('IDLE', 0)
   }
 
   return (
     <canvas
       ref={bindCanvasRef}
       aria-label="AR Neon Handwriting Canvas"
-      className="fixed inset-0 w-full h-full z-10 touch-none cursor-crosshair"
+      className={`fixed inset-0 w-full h-full z-10 touch-none cursor-crosshair ${
+        keyboardOpen ? 'pointer-events-none' : 'pointer-events-auto'
+      }`}
       onWheel={(e) => {
         if (Math.abs(e.deltaY) < 1) return
         const st = useHandWallStore.getState()
         if (e.deltaY < 0) st.zoomIn(0.1)
         else st.zoomOut(0.1)
       }}
-      onMouseDown={(e) => {
-        if (e.button !== 0 || !canPointerDrive()) return
-        pointerInsideRef.current = true
-        pointerDownRef.current = true
-        liveRefs.mouseActive = true
-        updatePointerPos(e.clientX, e.clientY)
-        liveRefs.isDrawing = true
-        liveRefs.gesture = 'DRAW_3D'
-        useHandWallStore.getState().setGestureState('DRAW_3D', 0)
-      }}
-      onMouseMove={(e) => {
-        pointerInsideRef.current = true
-        if (!canPointerDrive()) return
-        liveRefs.mouseActive = true
-        updatePointerPos(e.clientX, e.clientY)
-      }}
-      onMouseUp={() => {
-        if (!pointerDownRef.current) return
-        pointerDownRef.current = false
-        liveRefs.isDrawing = false
-        liveRefs.gesture = 'IDLE'
-        useHandWallStore.getState().setGestureState('IDLE', 0)
-      }}
-      onMouseLeave={() => {
-        pointerInsideRef.current = false
-        if (pointerDownRef.current) {
-          pointerDownRef.current = false
-          liveRefs.isDrawing = false
-          liveRefs.gesture = 'IDLE'
-          useHandWallStore.getState().setGestureState('IDLE', 0)
-        }
-      }}
-      onTouchStart={(e) => {
-        if (e.touches.length === 2) {
-          pointerDownRef.current = false
-          liveRefs.isDrawing = false
-          liveRefs.cancelActiveStroke = true
-          const t0 = e.touches[0]
-          const t1 = e.touches[1]
-          touchPinchDistRef.current = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY)
-          return
-        }
-        if (e.touches.length !== 1 || !canPointerDrive()) return
-        touchPinchDistRef.current = null
-        pointerInsideRef.current = true
-        pointerDownRef.current = true
-        liveRefs.mouseActive = true
-        const t = e.touches[0]
-        updatePointerPos(t.clientX, t.clientY)
-        liveRefs.isDrawing = true
-        liveRefs.gesture = 'DRAW_3D'
-        useHandWallStore.getState().setGestureState('DRAW_3D', 0)
-      }}
-      onTouchMove={(e) => {
-        if (e.touches.length === 2 && touchPinchDistRef.current !== null) {
-          const t0 = e.touches[0]
-          const t1 = e.touches[1]
-          const nextDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY)
-          const delta = nextDist - touchPinchDistRef.current
-          if (Math.abs(delta) > 1.5) {
-            const st = useHandWallStore.getState()
-            st.setArZoom(st.arZoom + delta * 0.0055)
-            touchPinchDistRef.current = nextDist
+      onPointerDown={(e) => {
+        const st = useHandWallStore.getState()
+        if (st.keyboardOpen) return
+
+        if (e.pointerType === 'touch') {
+          activeTouchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+          if (activeTouchPointersRef.current.size === 2) {
+            isPointerDrawingRef.current = false
+            pointerDownRef.current = false
+            activePointerIdRef.current = null
+            liveRefs.isDrawing = false
+            liveRefs.cancelActiveStroke = true
+            const pts = Array.from(activeTouchPointersRef.current.values())
+            touchPinchDistRef.current = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
+            return
           }
+          if (activeTouchPointersRef.current.size > 2) return
+        } else if (e.button !== 0) {
           return
         }
-        if (e.touches.length !== 1 || !pointerDownRef.current || !canPointerDrive()) return
-        const t = e.touches[0]
-        updatePointerPos(t.clientX, t.clientY)
-      }}
-      onTouchEnd={(e) => {
-        if (e.touches.length < 2) {
-          touchPinchDistRef.current = null
+
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId)
+        } catch {
+          // ignore if capture not supported
         }
-        if (!pointerDownRef.current) return
-        pointerDownRef.current = false
-        pointerInsideRef.current = false
-        liveRefs.isDrawing = false
-        liveRefs.gesture = 'IDLE'
-        useHandWallStore.getState().setGestureState('IDLE', 0)
-      }}
-      onTouchCancel={() => {
+
         touchPinchDistRef.current = null
-        pointerDownRef.current = false
-        pointerInsideRef.current = false
-        liveRefs.isDrawing = false
-        liveRefs.gesture = 'IDLE'
+        activePointerIdRef.current = e.pointerId
+        pointerInsideRef.current = true
+        pointerDownRef.current = true
+        isPointerDrawingRef.current = true
+        liveRefs.mouseActive = true
+        updatePointerPos(e.clientX, e.clientY)
+        liveRefs.isDrawing = true
+        liveRefs.gesture = 'DRAW_3D'
+        st.setGestureState('DRAW_3D', 0)
+      }}
+      onPointerMove={(e) => {
+        pointerInsideRef.current = true
+        const st = useHandWallStore.getState()
+        if (st.keyboardOpen) return
+
+        if (e.pointerType === 'touch' && activeTouchPointersRef.current.has(e.pointerId)) {
+          activeTouchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+          if (activeTouchPointersRef.current.size === 2 && touchPinchDistRef.current !== null) {
+            const pts = Array.from(activeTouchPointersRef.current.values())
+            const nextDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
+            const delta = nextDist - touchPinchDistRef.current
+            if (Math.abs(delta) > 1.5) {
+              st.setArZoom(st.arZoom + delta * 0.0055)
+              touchPinchDistRef.current = nextDist
+            }
+            return
+          }
+        }
+
+        if (isPointerDrawingRef.current && e.pointerId === activePointerIdRef.current) {
+          liveRefs.mouseActive = true
+          updatePointerPos(e.clientX, e.clientY)
+        } else if (
+          !isPointerDrawingRef.current &&
+          e.pointerType === 'mouse' &&
+          (st.mouseMode || !liveRefs.handDetected)
+        ) {
+          liveRefs.mouseActive = true
+          updatePointerPos(e.clientX, e.clientY)
+        }
+      }}
+      onPointerUp={endPointerStroke}
+      onPointerCancel={endPointerStroke}
+      onPointerLeave={() => {
+        if (!isPointerDrawingRef.current) {
+          pointerInsideRef.current = false
+        }
       }}
     />
   )

@@ -108,13 +108,20 @@ export function TopStatusBar({ onLogout }: { onLogout?: () => void }) {
   const engineLabel = isBrowserEngine ? gpuDelegate : 'PyCV'
 
   const useFourStateBadge = isBrowserEngine && camReady && !mouseMode
-  const stateMeta =
-    useFourStateBadge && keyboardOpen && gestureState !== 'NO_HAND'
+  const stateMeta = mouseMode
+    ? gesture === 'DRAW_3D'
+      ? { color: '#00F0FF', shortLabel: '✏️ Drawing', fullLabel: '🖱️ Mouse Drawing' }
+      : { color: '#00F0FF', shortLabel: '🖱️ Mouse', fullLabel: '🖱️ Mouse Mode' }
+    : useFourStateBadge && keyboardOpen && gestureState !== 'NO_HAND'
       ? gestureState === 'CURSOR_PINCH'
         ? { color: '#FFB800', shortLabel: '🤏 Pinch Key', fullLabel: '🤏 Pinch Key to Type' }
         : { color: '#00F0FF', shortLabel: '⌨️ Pinch Keys', fullLabel: '⌨️ Air Keyboard (Pinch Keys)' }
       : STATE_DISPLAY[gestureState]
-  const badgeColor = useFourStateBadge ? stateMeta.color : GESTURE_COLORS[gesture]
+  const badgeColor = mouseMode
+    ? stateMeta.color
+    : useFourStateBadge
+      ? stateMeta.color
+      : GESTURE_COLORS[gesture]
 
   return (
     <div className="fixed safe-top inset-x-0 z-50 flex justify-center px-2 sm:px-4 pointer-events-none">
@@ -271,7 +278,7 @@ export function TopStatusBar({ onLogout }: { onLogout?: () => void }) {
                 boxShadow: `0 0 6px ${badgeColor}`,
               }}
             />
-            {useFourStateBadge ? (
+            {useFourStateBadge || mouseMode ? (
               <span className="font-sans text-[11px] sm:text-xs font-medium text-primary-text">
                 <span className="md:hidden">{stateMeta.shortLabel}</span>
                 <span className="hidden md:inline">{stateMeta.fullLabel}</span>

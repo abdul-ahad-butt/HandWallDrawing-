@@ -94,11 +94,9 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
     studioZoom,
     cameraFacing,
     cameraBrightness,
-    lowLightBoost,
     zoomIn,
     zoomOut,
     resetZoom,
-    lowLightActive,
     strokes,
     textStamps,
     redoStack,
@@ -177,8 +175,7 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
           ctx.fillStyle = '#05070E'
           ctx.fillRect(0, 0, cw, ch)
 
-          const videoScaleZoom = Math.max(1.0, arZoom)
-          const vRect = getRenderedVideoRect(videoEl, videoScaleZoom, vwCss, vhCss)
+          const vRect = getRenderedVideoRect(videoEl, arZoom, vwCss, vhCss)
           const scaleX = cw / vwCss
           const scaleY = ch / vhCss
           const dx = vRect.left * scaleX
@@ -193,9 +190,7 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
           } else {
             ctx.translate(dx, dy)
           }
-          const boostMul = lowLightBoost && lowLightActive ? 1.22 : 1.0
-          const effBright = Number((cameraBrightness * boostMul).toFixed(2))
-          ctx.filter = `brightness(${effBright}) contrast(1.04) saturate(1.05)`
+          ctx.filter = `brightness(${cameraBrightness}) contrast(1.04) saturate(1.05)`
           ctx.drawImage(videoEl, 0, 0, dw, dh)
           ctx.restore()
 
@@ -642,9 +637,18 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
             <button
               type="button"
               data-hand-clickable="true"
-              onClick={toggleMouseMode}
+              onClick={() => {
+                const nextMouse = !mouseMode
+                toggleMouseMode()
+                showToast(nextMouse ? 'Mouse Mode active — drag to draw' : 'Hand Tracking Mode active')
+              }}
               aria-label="Toggle Mouse Air-Write Mode"
-              className={`hidden md:flex p-1.5 rounded-lg transition-all ${mouseMode ? 'text-neon-cyan bg-cyan-900/20' : 'text-muted-slate hover:bg-white/5'}`}
+              aria-pressed={mouseMode}
+              className={`hidden md:flex p-1.5 rounded-lg transition-all border ${
+                mouseMode
+                  ? 'text-neon-cyan bg-cyan-500/25 border-neon-cyan/60 shadow-[0_0_12px_rgba(0,240,255,0.3)]'
+                  : 'text-muted-slate border-transparent hover:bg-white/5'
+              }`}
               data-tooltip={mouseMode ? 'Mouse Mode ON' : 'Hand Tracking Mode'}
             >
               <Mouse size={15} />

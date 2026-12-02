@@ -60,10 +60,12 @@ const PINKY_TIP = 20
 const MAX_JUMP_NORM = 0.18 // Brisk stroke guard without splitting circles/letters
 const NO_HAND_DEBOUNCE_MS = 800 // Generous dim-light dropout debounce
 const MID_STROKE_OCCLUSION_MS = 240 // Mid-stroke continuity buffer
-const PINCH_ENTER_RATIO = 0.24 // Tight intentional "pencil-grab" pinch
+const PINCH_ENTER_RATIO = 0.24 // Default tight intentional "pencil-grab" pinch
 const PINCH_EXIT_RATIO = 0.34 // Clean hysteresis exit
 const PINCH_MAX_DY = 0.055 // Thumb & index tips must touch near same vertical height
 const WRITE_MIN_PINCH_RATIO = 0.24 // Pointing finger won't falsely trigger Cursor Pinch
+const FIST_CLEAR_HOLD_MS = 1400 // Continuous fist hold duration when Fist Clear enabled
+const FIST_CLEAR_COOLDOWN_MS = 1500
 const EMPTY_LANDMARKS: LandmarkPoint[] = []
 
 function dist2d(a: LandmarkPoint, b: LandmarkPoint): number {
@@ -104,17 +106,19 @@ export interface ARGestureOptions {
   orbitEnabled: boolean
   fistClearEnabled: boolean
   pinchThreshold: number
+  minCutoff?: number
+  beta?: number
   mirrorX?: boolean
   numHands?: 1 | 2
   minInferenceIntervalMs?: number
 }
 
 /**
- * Zero-GC Strict 4-State AR/3D Gesture State Machine (+ optional 2-hand pinch-spread zoom):
+ * Zero-GC Strict 4-State AR/3D Gesture State Machine (+ optional 2-hand pinch-spread zoom & fist clear):
  *  - NO_HAND (> 800ms absence)
  *  - HAND_DETECTED_IDLE (fist, closed hand, open palm, or 2+ fingers — drawing strictly OFF)
- *  - DRAWING_SINGLE_FINGER (Rule A: index up & middle curled — 240ms occlusion grace)
- *  - CURSOR_PINCH (Rule B: intentional tight pencil-grab pinch < 0.22 at same height)
+ *  - DRAWING_SINGLE_FINGER (Rule A: index up & middle curled — 240ms occlusion grace + 2-frame exit confirm)
+ *  - CURSOR_PINCH (Rule B: intentional tight pencil-grab pinch < pinchThreshold)
  */
 export class ARHandGestureProcessor {
   private currentState: HandGestureState = 'NO_HAND'
@@ -128,6 +132,11 @@ export class ARHandGestureProcessor {
   ]
   private isPinching = false
   private prevTwoHandSpan: number | null = null
+  private drawExitFrames = 0
+  private fistStartMs: number | null = null
+  private fistCooldownUntilMs = 0
+  private activeMinCutoff = 1.6
+  private activeBeta = 0.05
 
   private prevTipMirrored: LandmarkPoint = { x: 0, y: 0, z: 0 }
   private hasPrevTip = false
@@ -145,6 +154,14 @@ export class ARHandGestureProcessor {
   private cursorFilter = new OneEuroFilter3D(1.4, 0.04, 1.0, 60.0, 0.002)
 
   setFilterParams(minCutoff: number, beta: number) {
+    if (
+      Math.abs(minCutoff - this.activeMinCutoff) < 1e-4 &&
+      Math.abs(beta - this.activeBeta) < 1e-4
+    ) {
+      return
+    }
+    this.activeMinCutoff = minCutoff
+    this.activeBeta = beta
     for (const f of this.filters) {
       f.setParams(minCutoff, beta, 1.0, 0.003)
     }
@@ -160,6 +177,8 @@ export class ARHandGestureProcessor {
     this.fingerStates[4] = false
     this.isPinching = false
     this.prevTwoHandSpan = null
+    this.drawExitFrames = 0
+    this.fistStartMs = null
     this.hasPrevTip = false
     this.hasPrevCursor = false
     for (const f of this.filters) f.reset()
@@ -250,7 +269,12 @@ export class ARHandGestureProcessor {
     secondaryConfidence = 0
   ): ARGestureFrameResult {
     if (!rawLandmarks || rawLandmarks.length < 21 || rawConfidence < 0.40) {
+      this.fistStartMs = null
       return this.processNoHand(nowMs)
+    }
+
+    if (typeof opts.minCutoff === 'number' && typeof opts.beta === 'number') {
+      this.setFilterParams(opts.minCutoff, opts.beta)
     }
 
     this.lastHandSeenMs = nowMs
@@ -377,9 +401,12 @@ export class ARHandGestureProcessor {
       }
     }
 
-    // Rule B: Intentional tight thumb + index pinch at same height (and NOT vertical pointing finger)
-    const enterPinch = Math.min(PINCH_ENTER_RATIO, opts.pinchThreshold || PINCH_ENTER_RATIO)
-    const exitPinch = Math.max(PINCH_EXIT_RATIO, enterPinch + 0.1)
+    // Rule B: Live Pinch Sensitivity calibration slider (0.15 - 0.45) + exit hysteresis (+0.10)
+    const enterPinch =
+      typeof opts.pinchThreshold === 'number' && opts.pinchThreshold > 0
+        ? opts.pinchThreshold
+        : PINCH_ENTER_RATIO
+    const exitPinch = Math.min(0.62, enterPinch + 0.1)
     const tipHeightDiff = Math.abs(thumbTip.y - indexTip.y)
     const canStartPinch = !indexUp && pinchRatio < enterPinch && tipHeightDiff < PINCH_MAX_DY
     const canKeepPinch =
@@ -387,7 +414,7 @@ export class ARHandGestureProcessor {
 
     // Rule A: Single vertical index pointing wins over foreshortened thumb distance
     const singleFingerRuleA =
-      indexUp && middleCurled && !rngExtended && pinchRatio > WRITE_MIN_PINCH_RATIO
+      indexUp && middleCurled && !rngExtended && pinchRatio > Math.min(WRITE_MIN_PINCH_RATIO, enterPinch)
     const singleFingerHorizontal =
       !singleFingerRuleA &&
       !canStartPinch &&
@@ -395,7 +422,7 @@ export class ARHandGestureProcessor {
       indexExtended &&
       middleCurled &&
       !twoPlusFingersUp &&
-      pinchRatio > 0.3
+      pinchRatio > enterPinch + 0.04
 
     let spikeRejected = false
     if (this.hasPrevTip && this.currentState === 'DRAWING_SINGLE_FINGER') {
@@ -414,25 +441,75 @@ export class ARHandGestureProcessor {
       this.hasPrevTip = true
     }
 
+    // Closed fist check (all fingers folded tight toward palm)
+    const isClosedFist =
+      !indexExtended &&
+      !middleExtended &&
+      !rngExtended &&
+      !pnkExtended &&
+      idxDistTip < idxDistPip * 1.15 &&
+      midDistTip < midDistPip * 1.15
+
     let nextState: HandGestureState = 'HAND_DETECTED_IDLE'
     if (singleFingerRuleA) {
       this.isPinching = false
+      this.drawExitFrames = 0
       nextState = spikeRejected ? 'HAND_DETECTED_IDLE' : 'DRAWING_SINGLE_FINGER'
     } else if (canStartPinch || canKeepPinch) {
       this.isPinching = true
+      this.drawExitFrames = 0
       nextState = 'CURSOR_PINCH'
     } else if (singleFingerHorizontal) {
       this.isPinching = false
+      this.drawExitFrames = 0
       nextState = spikeRejected ? 'HAND_DETECTED_IDLE' : 'DRAWING_SINGLE_FINGER'
     } else {
-      // Rule C: Closed fist or 2+ fingers up -> strictly HAND_DETECTED_IDLE
       this.isPinching = false
-      nextState = 'HAND_DETECTED_IDLE'
+      // 2-frame exit confirmation avoids single-frame micro-flicker chopping squares & letters
+      if (
+        this.currentState === 'DRAWING_SINGLE_FINGER' &&
+        !isClosedFist &&
+        !twoPlusFingersUp &&
+        !spikeRejected &&
+        this.drawExitFrames < 1
+      ) {
+        this.drawExitFrames += 1
+        nextState = 'DRAWING_SINGLE_FINGER'
+      } else {
+        this.drawExitFrames = 0
+        nextState = 'HAND_DETECTED_IDLE'
+      }
+    }
+
+    // Optional 1.4s Fist Hold Clear Gesture (only active when fistClearEnabled === true)
+    let holdProgress = 0
+    let triggerEvent: TriggerEvent = null
+    if (opts.fistClearEnabled && isClosedFist && nextState === 'HAND_DETECTED_IDLE') {
+      if (nowMs >= this.fistCooldownUntilMs) {
+        if (this.fistStartMs === null) {
+          this.fistStartMs = nowMs
+        }
+        const elapsed = nowMs - this.fistStartMs
+        holdProgress = Math.min(1, Math.max(0, elapsed / FIST_CLEAR_HOLD_MS))
+        if (holdProgress >= 1) {
+          triggerEvent = 'CLEAR_CANVAS'
+          holdProgress = 0
+          this.fistStartMs = null
+          this.fistCooldownUntilMs = nowMs + FIST_CLEAR_COOLDOWN_MS
+        }
+      }
+    } else {
+      this.fistStartMs = null
     }
 
     this.currentState = nextState
 
-    const gesture: GestureType = nextState === 'DRAWING_SINGLE_FINGER' ? 'DRAW_3D' : 'HOVER'
+    const gesture: GestureType =
+      nextState === 'DRAWING_SINGLE_FINGER'
+        ? 'DRAW_3D'
+        : triggerEvent === 'CLEAR_CANVAS'
+          ? 'CLEAR_CANVAS'
+          : 'HOVER'
     const lockState: HandLockState =
       nextState === 'DRAWING_SINGLE_FINGER' ? 'WRITING' : 'HAND_READY'
 
@@ -441,8 +518,8 @@ export class ARHandGestureProcessor {
       lockState,
       gesture,
       confidence: rawConfidence,
-      holdProgress: 0,
-      triggerEvent: null,
+      holdProgress,
+      triggerEvent,
       fingerStates: [...this.fingerStates],
       pinchRatio,
       landmarksMirrored: smoothed,
@@ -517,6 +594,27 @@ export class BrowserHandTracker {
       return Math.max(1.0, targetVal / this.hwZoomMin)
     } catch {
       return 1.0
+    }
+  }
+
+  async applyProfileConstraints(cameraWidth: number, cameraHeight: number, cameraFps: number, numHands: 1 | 2) {
+    if (this.landmarker && this.configuredNumHands !== numHands) {
+      try {
+        await this.landmarker.setOptions({ numHands })
+        this.configuredNumHands = numHands
+      } catch {
+        // ignore if unsupported live
+      }
+    }
+    const track = this.stream?.getVideoTracks()[0]
+    if (track) {
+      await track
+        .applyConstraints({
+          width: { ideal: cameraWidth },
+          height: { ideal: cameraHeight },
+          frameRate: { ideal: cameraFps, max: 60 },
+        })
+        .catch(() => {})
     }
   }
 
@@ -685,7 +783,8 @@ export class BrowserHandTracker {
 
         if (this.lastFpsTs !== null) {
           const dt = (nowMs - this.lastFpsTs) / 1000.0
-          if (dt > 1e-4) {
+          // Skip multi-second shader-warmup spikes so FPS EMA initializes smoothly without false low-FPS trigger
+          if (dt > 1e-4 && dt < 1.0) {
             const inst = Math.min(120, 1.0 / dt)
             this.fps = this.fps === 0 ? inst : this.fps * 0.85 + inst * 0.15
           }

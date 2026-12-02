@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { X, Trash2, Download, FolderOpen, Pencil, Check, Sliders, Cpu } from 'lucide-react'
-import { useHandWallStore, type DrawerTab } from '@/store/useHandWallStore'
+import { useHandWallStore, liveRefs, type DrawerTab } from '@/store/useHandWallStore'
 import { apiClient } from '@/lib/apiClient'
 import {
   SMOOTHING_PRESETS,
@@ -81,9 +81,17 @@ export function GestureGuideDrawer({
 
   const [editingId, setEditingId] = useState<string | number | null>(null)
   const [editName, setEditName] = useState('')
+  const [liveTelemetry, setLiveTelemetry] = useState<{
+    fingers: boolean[]
+    pinchRatio: number
+  }>(() => ({ fingers: [...fingerStates], pinchRatio }))
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   )
+
+  const isLocalDevHost =
+    typeof window !== 'undefined' &&
+    ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname)
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth < 768)
@@ -91,23 +99,41 @@ export function GestureGuideDrawer({
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
+  // Lightweight 10 Hz poll of liveRefs while Calibration tab is visible
+  useEffect(() => {
+    if (!showGestureGuide || drawerTab !== 'calibration') return
+    const syncNow = () => {
+      setLiveTelemetry({
+        fingers: [...liveRefs.fingerStates],
+        pinchRatio: liveRefs.pinchRatio,
+      })
+    }
+    syncNow()
+    const timer = window.setInterval(syncNow, 100)
+    return () => window.clearInterval(timer)
+  }, [showGestureGuide, drawerTab])
+
   // Sync calibration with Python backend only when Python OpenCV engine is selected
   useEffect(() => {
-    if (!showGestureGuide || trackingEngine !== 'python_backend') return
+    if (!showGestureGuide || trackingEngine !== 'python_backend' || !isLocalDevHost) return
     apiClient.getSettings().then((data) => {
       if (!data) return
       setCalibration({
         minCutoff: data.one_euro_min_cutoff ?? 1.6,
         beta: data.one_euro_beta ?? 0.05,
-        pinchThreshold: data.pinch_threshold ?? 0.36,
-        lowLightBoost: data.low_light_boost ?? true,
+        pinchThreshold: data.pinch_threshold ?? 0.24,
+        lowLightBoost: data.low_light_boost ?? false,
       })
     })
-  }, [showGestureGuide, trackingEngine, setCalibration])
+  }, [showGestureGuide, trackingEngine, isLocalDevHost, setCalibration])
 
-  const patchSettings = useCallback(async (payload: Record<string, number | boolean>) => {
-    await apiClient.patchSettings(payload)
-  }, [])
+  const patchSettings = useCallback(
+    async (payload: Record<string, number | boolean>) => {
+      if (trackingEngine !== 'python_backend' || !isLocalDevHost) return
+      await apiClient.patchSettings(payload)
+    },
+    [trackingEngine, isLocalDevHost]
+  )
 
   const applyPreset = (preset: SmoothingPreset) => {
     const cfg = SMOOTHING_PRESETS[preset]
@@ -306,15 +332,21 @@ export function GestureGuideDrawer({
                       </button>
                       <button
                         type="button"
+                        disabled={!isLocalDevHost}
                         onClick={() => handleEngineSelect('python_backend')}
                         aria-pressed={trackingEngine === 'python_backend'}
-                        className={`text-left px-2.5 py-2 rounded-lg text-[11px] font-medium border transition-all ${
-                          trackingEngine === 'python_backend'
-                            ? 'border-neon-cyan/60 bg-cyan-950/40 text-neon-cyan'
-                            : 'border-white/10 bg-white/[0.02] text-muted-slate hover:text-primary-text'
+                        className={`text-left px-2.5 py-2 rounded-lg text-[11px] font-medium border transition-all flex items-center justify-between ${
+                          !isLocalDevHost
+                            ? 'border-white/5 bg-white/[0.01] text-muted-slate/50 cursor-not-allowed'
+                            : trackingEngine === 'python_backend'
+                              ? 'border-neon-cyan/60 bg-cyan-950/40 text-neon-cyan'
+                              : 'border-white/10 bg-white/[0.02] text-muted-slate hover:text-primary-text'
                         }`}
                       >
-                        Python OpenCV Backend (Optional)
+                        <span>Python OpenCV Backend</span>
+                        <span className="font-mono text-[9px] uppercase px-1.5 py-0.5 rounded bg-white/5 border border-white/10">
+                          {isLocalDevHost ? 'Optional' : 'Local Dev Only'}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -326,20 +358,20 @@ export function GestureGuideDrawer({
                         <Sliders size={13} className="text-neon-cyan" /> Live Finger Telemetry
                       </span>
                       <span className="font-mono text-[10px] text-muted-slate">
-                        Pinch: {pinchRatio.toFixed(2)}
+                        Pinch: {liveTelemetry.pinchRatio.toFixed(2)}
                       </span>
                     </div>
 
                     <div className="grid grid-cols-5 gap-1.5 mb-3">
                       {FINGER_LABELS.map((lbl, idx) => {
-                        const active = fingerStates[idx] ?? false
+                        const active = liveTelemetry.fingers[idx] ?? false
                         return (
                           <div
                             key={lbl}
                             title={FINGER_NAMES[idx]}
                             className={`py-1.5 rounded-lg text-center font-mono text-xs font-semibold border transition-all ${
                               active
-                                ? 'bg-cyan-950/70 border-neon-cyan text-neon-cyan shadow-[0_0_10px_rgba(0,240,255,0.3)]'
+                                ? 'bg-emerald-950/70 border-matrix-emerald text-matrix-emerald shadow-[0_0_10px_rgba(0,255,157,0.3)]'
                                 : 'bg-white/[0.03] border-white/10 text-muted-slate'
                             }`}
                           >
@@ -354,8 +386,8 @@ export function GestureGuideDrawer({
                       <div
                         className="h-full transition-all duration-75 rounded-full"
                         style={{
-                          width: `${Math.min(100, Math.round(pinchRatio * 100))}%`,
-                          background: pinchRatio < pinchThreshold ? '#8B5CF6' : '#00F0FF',
+                          width: `${Math.min(100, Math.round(liveTelemetry.pinchRatio * 100))}%`,
+                          background: liveTelemetry.pinchRatio < pinchThreshold ? '#8B5CF6' : '#00F0FF',
                         }}
                       />
                       <div
@@ -440,8 +472,8 @@ export function GestureGuideDrawer({
                       </div>
                       <input
                         type="range"
-                        min="0.22"
-                        max="0.52"
+                        min="0.15"
+                        max="0.45"
                         step="0.01"
                         value={pinchThreshold}
                         onChange={(e) => {

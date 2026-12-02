@@ -35,7 +35,7 @@ export interface DeviceProfile extends DeviceHardwareMeta {
   studioParticleCount: number
 }
 
-const LOW_GPU_PATTERN = /SwiftShader|llvmpipe|Software|Mali-4|Adreno \(TM\) [23]/i
+const LOW_GPU_PATTERN = /SwiftShader|llvmpipe|Software|Microsoft Basic Render/i
 
 let cachedMeta: DeviceHardwareMeta | null = null
 
@@ -47,9 +47,18 @@ function probeGpuRenderer(): { renderer: string; isLowGpu: boolean } {
   canvas.width = 2
   canvas.height = 2
   try {
+    // Prefer hardware-accelerated WebGL2 check first so standard 4c/8GB laptops never false-flag as software
+    const hwGl2 = canvas.getContext('webgl2', {
+      powerPreference: 'high-performance',
+      failIfMajorPerformanceCaveat: true,
+    }) as WebGL2RenderingContext | null
+
     const gl =
-      (canvas.getContext('webgl', { failIfMajorPerformanceCaveat: false }) as WebGLRenderingContext | null) ||
+      hwGl2 ||
+      (canvas.getContext('webgl2', { powerPreference: 'high-performance' }) as WebGL2RenderingContext | null) ||
+      (canvas.getContext('webgl', { powerPreference: 'high-performance' }) as WebGLRenderingContext | null) ||
       (canvas.getContext('experimental-webgl') as WebGLRenderingContext | null)
+
     if (!gl) {
       return { renderer: 'NoWebGL', isLowGpu: true }
     }
@@ -59,9 +68,11 @@ function probeGpuRenderer(): { renderer: string; isLowGpu: boolean } {
       : String(gl.getParameter(gl.RENDERER) || 'WebGL')
     const loseExt = gl.getExtension('WEBGL_lose_context')
     loseExt?.loseContext()
+
+    const isLowGpu = !hwGl2 && LOW_GPU_PATTERN.test(rawRenderer)
     return {
       renderer: rawRenderer,
-      isLowGpu: LOW_GPU_PATTERN.test(rawRenderer),
+      isLowGpu,
     }
   } catch {
     return { renderer: 'RestrictedWebGL', isLowGpu: false }
@@ -144,6 +155,7 @@ function probeHardwareMeta(): DeviceHardwareMeta {
     isSoftwareOrLowGpu ||
     isTV
 
+  // 4c/8GB Windows PCs and standard laptops classify cleanly as 'medium' (Balanced) in Auto mode
   const isHigh = !isLow && cores >= 8 && memoryGb >= 8 && !isSoftwareOrLowGpu && !isTouch
 
   const detectedTier: PerfTier = isLow ? 'low' : isHigh ? 'high' : 'medium'

@@ -183,6 +183,7 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
   const trackerRef = useRef<BrowserHandTracker | null>(null)
   const pythonCameraStartedRef = useRef(false)
   const lastDiagSyncRef = useRef(0)
+  const trackerReadyAtRef = useRef<number>(0)
   const lowFpsSinceRef = useRef<number | null>(null)
 
   const [browserStream, setBrowserStream] = useState<MediaStream | null>(null)
@@ -192,7 +193,7 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
   const arInspectOrbit = useHandWallStore((s) => s.arInspectOrbit)
   const arZoom = useHandWallStore((s) => s.arZoom)
   const cameraBrightness = useHandWallStore((s) => s.cameraBrightness)
-  const lowLightBoost = useHandWallStore((s) => s.lowLightBoost)
+  const deviceProfile = useHandWallStore((s) => s.deviceProfile)
   const cameraFacing = useHandWallStore((s) => s.cameraFacing)
   const cameraRestartTrigger = useHandWallStore((s) => s.cameraRestartTrigger)
   const trackingEngine = useHandWallStore((s) => s.trackingEngine)
@@ -273,7 +274,6 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
       liveRefs.fingerStates[3] = res.fingerStates[3]
       liveRefs.fingerStates[4] = res.fingerStates[4]
       liveRefs.pinchRatio = res.pinchRatio
-      liveRefs.gesture = res.gesture
       liveRefs.gestureState = res.gestureState
       liveRefs.holdProgress = res.holdProgress
       liveRefs.handDetected = res.gestureState !== 'NO_HAND'
@@ -287,24 +287,44 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
             z: res.pinchCursorMirrored.z,
           }
         : null
-      liveRefs.isDrawing =
-        !store.mouseMode &&
-        !store.keyboardOpen &&
-        store.toolMode !== 'keyboard' &&
-        !res.twoHandZoomActive &&
-        res.gestureState === 'DRAWING_SINGLE_FINGER'
 
-      // Smooth 2-Hand Pinch-Spread Zoom on Medium/High profiles
-      if (res.twoHandZoomActive && Math.abs(res.twoHandZoomDelta) > 0.002) {
-        if (store.viewMode === 'ar' && !store.arInspectOrbit) {
-          store.setArZoom(store.arZoom + res.twoHandZoomDelta)
-        } else {
-          liveRefs.zoomDelta += res.twoHandZoomDelta
+      // When Mouse Mode is active, pause hand stroke/cursor emission so mouse strokes never fight hand tracking
+      if (!store.mouseMode) {
+        liveRefs.gesture = res.gesture
+        liveRefs.isDrawing =
+          !store.keyboardOpen &&
+          store.toolMode !== 'keyboard' &&
+          !res.twoHandZoomActive &&
+          res.gestureState === 'DRAWING_SINGLE_FINGER'
+
+        if (res.triggerEvent === 'CLEAR_CANVAS') {
+          store.clearStrokes(false)
+          store.showToast('Cleared canvas (Fist Hold)')
+        }
+
+        // Smooth 2-Hand Pinch-Spread Zoom on Medium/High profiles
+        if (res.twoHandZoomActive && Math.abs(res.twoHandZoomDelta) > 0.002) {
+          if (store.viewMode === 'ar' && !store.arInspectOrbit) {
+            store.setArZoom(store.arZoom + res.twoHandZoomDelta)
+          } else {
+            liveRefs.zoomDelta += res.twoHandZoomDelta
+          }
+        }
+
+        // Immediately commit active stroke if entering CURSOR_PINCH, 2-hand zoom, or jump-spike
+        if (
+          res.spikeRejected ||
+          res.twoHandZoomActive ||
+          (prevGestureState === 'DRAWING_SINGLE_FINGER' && res.gestureState === 'CURSOR_PINCH')
+        ) {
+          liveRefs.breakActiveStroke = true
         }
       }
 
-      // Smart Auto-Downgrade Safety Net (< 10 FPS continuously for 5 full seconds)
+      // Smart Auto-Downgrade Safety Net (wait 12s after camera ready, then check < 10 FPS for 5s)
+      const warmedUp = trackerReadyAtRef.current > 0 && now - trackerReadyAtRef.current > 12000
       if (
+        warmedUp &&
         fps > 0 &&
         fps < 10 &&
         store.browserCamActive &&
@@ -324,15 +344,6 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
         lowFpsSinceRef.current = null
       }
 
-      // Immediately commit active stroke if entering CURSOR_PINCH, 2-hand zoom, or jump-spike
-      if (
-        res.spikeRejected ||
-        res.twoHandZoomActive ||
-        (prevGestureState === 'DRAWING_SINGLE_FINGER' && res.gestureState === 'CURSOR_PINCH')
-      ) {
-        liveRefs.breakActiveStroke = true
-      }
-
       if (videoRef.current && videoRef.current.videoWidth > 0) {
         liveRefs.videoWidth = videoRef.current.videoWidth
         liveRefs.videoHeight = videoRef.current.videoHeight
@@ -340,13 +351,13 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
 
       const vRect = getRenderedVideoRect(
         videoRef.current,
-        Math.max(1.0, store.arZoom),
+        store.arZoom,
         window.innerWidth,
         window.innerHeight
       )
       liveRefs.videoRect = vRect
 
-      if (res.tipMirrored) {
+      if (!store.mouseMode && res.tipMirrored) {
         const pt = toScreenPx(res.tipMirrored.x, res.tipMirrored.y, vRect, {
           viewportW: window.innerWidth,
           viewportH: window.innerHeight,
@@ -444,6 +455,8 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
               orbitEnabled: st.viewMode === 'studio' || st.arInspectOrbit,
               fistClearEnabled: st.fistClearEnabled,
               pinchThreshold: st.pinchThreshold,
+              minCutoff: st.minCutoff,
+              beta: st.beta,
               mirrorX: st.cameraFacing === 'user',
               numHands: st.deviceProfile.numHands,
               minInferenceIntervalMs: st.deviceProfile.minInferenceIntervalMs,
@@ -456,6 +469,8 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
             },
             onCameraStreamReady: (stream) => {
               if (cancelled) return
+              trackerReadyAtRef.current = performance.now()
+              lowFpsSinceRef.current = null
               setBrowserStream(stream)
               setBrowserCamState(true, null)
               setNeedsCameraTap(false)
@@ -535,6 +550,16 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
   useEffect(() => {
     trackerRef.current?.processor.setFilterParams(minCutoff, beta)
   }, [minCutoff, beta])
+
+  // Apply live hardware camera constraints & numHands when Performance Tier changes
+  useEffect(() => {
+    void trackerRef.current?.applyProfileConstraints(
+      deviceProfile.cameraWidth,
+      deviceProfile.cameraHeight,
+      deviceProfile.cameraFps,
+      deviceProfile.numHands
+    )
+  }, [deviceProfile])
 
   // Expose real-pipeline simulation & diagnostic hooks
   useEffect(() => {
@@ -635,19 +660,19 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
   )
 
   const showThreeScene = viewMode === 'studio' || arInspectOrbit
-  // Clamp live <video> scale >= 1.00 so zoom-out (40%-99%) expands drawing canvas with zero black bars
-  const effectiveVideoZoom = Math.max(1.0, arZoom)
-  const videoCssScale = Number((effectiveVideoZoom / Math.max(1, hwZoomRatio)).toFixed(3))
+  // Scale BOTH live <video> AND ARNeonCanvas in 1:1 lockstep across 50%-250% zoom
+  const activeHwZoom = arZoom >= 1.0 ? Math.max(1, hwZoomRatio) : 1.0
+  const videoCssScale = Number((arZoom / activeHwZoom).toFixed(3))
   const videoTransform =
     cameraFacing === 'user' ? `scale(${videoCssScale}) scaleX(-1)` : `scale(${videoCssScale})`
-  const boostFactor = lowLightBoost && lowLightActive ? 1.22 : 1.0
-  const effectiveBrightness = Number((cameraBrightness * boostFactor).toFixed(2))
-  const videoFilter = `brightness(${effectiveBrightness}) contrast(1.04) saturate(1.05)`
+  const videoFilter = `brightness(${cameraBrightness}) contrast(1.04) saturate(1.05)`
 
   return (
     <div
       className={`fixed inset-0 overflow-hidden canvas-stage ${
-        viewMode === 'ar' ? 'bg-black' : 'bg-obsidian'
+        viewMode === 'ar'
+          ? 'bg-[radial-gradient(ellipse_at_center,_rgba(15,23,42,0.58)_0%,_#05070E_78%)]'
+          : 'bg-obsidian'
       }`}
     >
       {/* Full-screen edge-to-edge object-cover AR camera layer with iOS playsInline support */}
@@ -676,7 +701,7 @@ function HandWallWorkspace({ onLogout }: { onLogout: () => void }) {
           alt="Live Python AR camera feed"
           className="fixed inset-0 w-full h-full object-cover z-0 pointer-events-none transition-transform duration-75 ease-out"
           style={{
-            transform: `scale(${effectiveVideoZoom})`,
+            transform: `scale(${arZoom})`,
             transformOrigin: 'center center',
             filter: videoFilter,
           }}
