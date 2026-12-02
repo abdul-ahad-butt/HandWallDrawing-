@@ -1,4 +1,10 @@
-import type { Session, Stroke3D, TrackingSettings } from '@/types/handwall'
+import type {
+  Session,
+  Stroke3D,
+  StrokeKind,
+  TextStamp,
+  TrackingSettings,
+} from '@/types/handwall'
 
 const DEFAULT_PROD_API = 'https://handwalldrawing.ahad35738.workers.dev'
 const API_BASE = (
@@ -17,39 +23,80 @@ function shouldUseRemoteApi(): boolean {
   return Boolean(API_BASE) || isLocalhost()
 }
 
-function normalizeStrokes(raw: unknown): Stroke3D[] {
-  let list: unknown = raw
-  if (typeof raw === 'string') {
+function normalizeSessionPayload(rawList: unknown): {
+  strokes: Stroke3D[]
+  textStamps: TextStamp[]
+} {
+  let list: unknown = rawList
+  if (typeof rawList === 'string') {
     try {
-      list = JSON.parse(raw)
+      list = JSON.parse(rawList)
     } catch {
-      return []
+      return { strokes: [], textStamps: [] }
     }
   }
-  if (!Array.isArray(list)) return []
-  return list.map((s: any, idx: number) => ({
-    id: String(s?.id ?? `stroke-${Date.now()}-${idx}`),
-    color: String(s?.color ?? '#00F0FF'),
-    points: Array.isArray(s?.points)
-      ? s.points.map((p: any) => ({
-          x: Number(p?.x ?? 0),
-          y: Number(p?.y ?? 0),
-          z: Number(p?.z ?? 0),
-          ...(typeof p?.nx === 'number' ? { nx: p.nx } : {}),
-          ...(typeof p?.ny === 'number' ? { ny: p.ny } : {}),
-        }))
-      : [],
-    brushSize: Number(s?.brushSize ?? s?.brush_size ?? 0.022),
-    createdAt: Number(s?.createdAt ?? s?.created_at ?? Date.now()),
-  }))
+  if (!Array.isArray(list)) return { strokes: [], textStamps: [] }
+
+  const strokes: Stroke3D[] = []
+  const textStamps: TextStamp[] = []
+
+  list.forEach((s: any, idx: number) => {
+    const idStr = String(s?.id ?? '')
+    if (s?.text_stamp || idStr.startsWith('__handwall_text_stamp__')) {
+      const ts = s?.text_stamp ?? {}
+      const pt = Array.isArray(s?.points) && s.points[0] ? s.points[0] : {}
+      textStamps.push({
+        id: String(ts.id ?? idStr.replace('__handwall_text_stamp__', '')),
+        text: String(ts.text ?? ''),
+        color: String(ts.color ?? s?.color ?? '#00F0FF'),
+        x: Number(ts.x ?? pt.x ?? 0),
+        y: Number(ts.y ?? pt.y ?? 0),
+        z: Number(ts.z ?? pt.z ?? 0),
+        nx: Number(ts.nx ?? pt.nx ?? 0.5),
+        ny: Number(ts.ny ?? pt.ny ?? 0.35),
+        fontSize: Number(ts.fontSize ?? s?.brush_size ?? 0.32),
+        createdAt: Number(ts.createdAt ?? s?.created_at ?? Date.now()),
+      })
+      return
+    }
+
+    const kindRaw = s?.kind ?? s?.strokeKind
+    const strokeKind: StrokeKind =
+      kindRaw === 'sketch' || kindRaw === 'color' ? kindRaw : 'neon'
+
+    strokes.push({
+      id: idStr || `stroke-${Date.now()}-${idx}`,
+      color: String(s?.color ?? '#00F0FF'),
+      strokeKind,
+      points: Array.isArray(s?.points)
+        ? s.points.map((p: any) => ({
+            x: Number(p?.x ?? 0),
+            y: Number(p?.y ?? 0),
+            z: Number(p?.z ?? 0),
+            ...(typeof p?.nx === 'number' ? { nx: p.nx } : {}),
+            ...(typeof p?.ny === 'number' ? { ny: p.ny } : {}),
+            ...(typeof p?.v === 'number' ? { v: p.v } : {}),
+          }))
+        : [],
+      brushSize: Number(s?.brushSize ?? s?.brush_size ?? 0.022),
+      createdAt: Number(s?.createdAt ?? s?.created_at ?? Date.now()),
+    })
+  })
+
+  return { strokes, textStamps }
 }
 
 function normalizeSession(raw: any): Session {
-  const strokes = normalizeStrokes(raw?.strokes ?? raw?.strokes_json ?? [])
+  const { strokes, textStamps: parsedStamps } = normalizeSessionPayload(
+    raw?.strokes ?? raw?.strokes_json ?? []
+  )
+  const explicitStamps = Array.isArray(raw?.textStamps) ? raw.textStamps : []
+  const textStamps = explicitStamps.length > 0 ? explicitStamps : parsedStamps
   return {
     id: raw?.id ?? `local-${Date.now()}`,
     name: String(raw?.name ?? 'Untitled Artwork'),
     strokes,
+    textStamps,
     stroke_count: Number(raw?.stroke_count ?? strokes.length),
     created_at: raw?.created_at ?? Date.now(),
     updated_at: raw?.updated_at ?? Date.now(),
@@ -131,16 +178,32 @@ export const apiClient = {
     return readLocalSessions()
   },
 
-  async createSession(name: string, strokes: Stroke3D[]): Promise<{ session: Session; source: 'api' | 'local' }> {
-    const payload = {
-      name,
-      strokes: strokes.map((s) => ({
+  async createSession(
+    name: string,
+    strokes: Stroke3D[],
+    textStamps: TextStamp[] = []
+  ): Promise<{ session: Session; source: 'api' | 'local' }> {
+    const serializedItems = [
+      ...strokes.map((s) => ({
         id: s.id,
         color: s.color,
+        kind: s.strokeKind ?? 'neon',
         points: s.points,
         brush_size: s.brushSize,
         created_at: s.createdAt,
       })),
+      ...textStamps.map((stamp) => ({
+        id: `__handwall_text_stamp__${stamp.id}`,
+        color: stamp.color,
+        points: [{ x: stamp.x, y: stamp.y, z: stamp.z, nx: stamp.nx, ny: stamp.ny }],
+        brush_size: stamp.fontSize,
+        created_at: stamp.createdAt,
+        text_stamp: stamp,
+      })),
+    ]
+    const payload = {
+      name,
+      strokes: serializedItems,
     }
     const remote = await fetchJsonSafe('/api/sessions', {
       method: 'POST',
@@ -159,6 +222,7 @@ export const apiClient = {
       id: `local-${Date.now()}`,
       name,
       strokes,
+      textStamps,
       stroke_count: strokes.length,
       created_at: now,
       updated_at: now,

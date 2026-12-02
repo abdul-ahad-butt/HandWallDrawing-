@@ -6,8 +6,8 @@ const _upAxis = new THREE.Vector3()
 const _forwardAxis = new THREE.Vector3()
 
 /**
- * Compute exact unclipped object-contain video rectangle inside viewport,
- * accounting for arZoom scaling and letterboxing / pillarboxing.
+ * Compute exact rendered object-contain video rectangle inside the viewport,
+ * accounting for arZoom transform around the viewport center (0.40x - 3.00x).
  */
 export function getRenderedVideoRect(
   videoEl: HTMLVideoElement | null,
@@ -46,7 +46,6 @@ export function getRenderedVideoRect(
     }
   }
 
-  // Fallback centered 16:9 rect scaled by arZoom when camera is inactive
   const w = safeW * arZoom
   const h = safeH * arZoom
   return {
@@ -62,9 +61,9 @@ export function rawToMirrored(lm: LandmarkPoint): { mx: number; y: number; z: nu
 }
 
 /**
- * Map mirrored normalized coordinates [0..1] to exact screen pixel coordinates.
- * When expandEdgeForCursor is enabled (CURSOR_PINCH), gently remaps [0.06..0.94] -> [0..1]
- * across the full viewport so the user can effortlessly reach the top bar and bottom dock.
+ * Map mirrored normalized coordinates [0..1] to live viewport pixels.
+ * When expandEdgeForCursor is enabled (CURSOR_PINCH), gently expands [0.06..0.94] -> [0..1]
+ * across the full viewport so the pinch cursor effortlessly reaches every UI button & key.
  */
 export function toScreenPx(
   mx: number,
@@ -76,8 +75,14 @@ export function toScreenPx(
     viewportH?: number
   }
 ): { x: number; y: number } {
-  const vw = Math.max(1, options?.viewportW ?? (typeof window !== 'undefined' ? window.innerWidth : 1280))
-  const vh = Math.max(1, options?.viewportH ?? (typeof window !== 'undefined' ? window.innerHeight : 720))
+  const vw = Math.max(
+    1,
+    options?.viewportW ?? (typeof window !== 'undefined' ? window.innerWidth : 1280)
+  )
+  const vh = Math.max(
+    1,
+    options?.viewportH ?? (typeof window !== 'undefined' ? window.innerHeight : 720)
+  )
 
   if (options?.expandEdgeForCursor) {
     const margin = 0.06
@@ -109,28 +114,68 @@ export function screenPxToNormalized(
 }
 
 /**
- * Convert Studio zoom factor [0.40..2.50] (default 1.0) <-> Three.js camera distance [2.5..16.0] (default 6.5).
+ * Exact inverse of the arZoom center transform: maps a viewport screen pixel (px, py)
+ * back into canonical 1.0x unscaled normalized coordinates [nx, ny], keeping drawn strokes
+ * and placed text locked pixel-for-pixel to the zoomed room & hand across 0.40x - 3.00x.
+ */
+export function screenPxToCanonicalNormalized(
+  px: number,
+  py: number,
+  arZoom: number,
+  viewportW: number,
+  viewportH: number
+): { nx: number; ny: number } {
+  const safeZoom = Math.max(0.1, arZoom)
+  const safeW = Math.max(1, viewportW)
+  const safeH = Math.max(1, viewportH)
+  const cx = safeW * 0.5
+  const cy = safeH * 0.5
+
+  const canonPx = cx + (px - cx) / safeZoom
+  const canonPy = cy + (py - cy) / safeZoom
+  return {
+    nx: canonPx / safeW,
+    ny: canonPy / safeH,
+  }
+}
+
+export function canonicalNormalizedToScreenPx(
+  nx: number,
+  ny: number,
+  arZoom: number,
+  viewportW: number,
+  viewportH: number
+): { px: number; py: number } {
+  const cx = viewportW * 0.5
+  const cy = viewportH * 0.5
+  return {
+    px: cx + (nx * viewportW - cx) * arZoom,
+    py: cy + (ny * viewportH - cy) * arZoom,
+  }
+}
+
+/**
+ * Convert Studio zoom factor [0.40..2.50] (default 1.0) <-> Three.js camera distance [2.0..18.0] (default 6.5).
  */
 export function studioZoomToDistance(studioZoom: number): number {
   const z = Math.max(0.4, Math.min(2.5, studioZoom))
   if (z <= 1.0) {
-    return 16.0 - ((z - 0.4) / 0.6) * (16.0 - 6.5)
+    return 18.0 - ((z - 0.4) / 0.6) * (18.0 - 6.5)
   }
-  return 6.5 - ((z - 1.0) / 1.5) * (6.5 - 2.5)
+  return 6.5 - ((z - 1.0) / 1.5) * (6.5 - 2.0)
 }
 
 export function distanceToStudioZoom(dist: number): number {
-  const d = Math.max(2.5, Math.min(16.0, dist))
+  const d = Math.max(2.0, Math.min(18.0, dist))
   if (d >= 6.5) {
-    return 0.4 + ((16.0 - d) / (16.0 - 6.5)) * 0.6
+    return 0.4 + ((18.0 - d) / (18.0 - 6.5)) * 0.6
   }
-  return 1.0 + ((6.5 - d) / (6.5 - 2.5)) * 1.5
+  return 1.0 + ((6.5 - d) / (6.5 - 2.0)) * 1.5
 }
 
 /**
  * Project mirrored normalized hand coordinates (mx in [0..1], y in [0..1])
- * onto the active Three.js camera's right/up focus plane at origin (0,0,0),
- * so hand strokes always align with screen movement direction even after 3D orbiting.
+ * onto the active Three.js camera's right/up focus plane at origin (0,0,0).
  */
 export function toStudioWorld3D(
   mx: number,
@@ -150,11 +195,12 @@ export function toStudioWorld3D(
   const persp = camera as THREE.PerspectiveCamera
   const fovRad = THREE.MathUtils.degToRad(persp.fov || 55)
   const dist = Math.max(2.0, camera.position.length())
-  const aspect = persp.aspect || (typeof window !== 'undefined' ? window.innerWidth / Math.max(1, window.innerHeight) : 16 / 9)
+  const aspect =
+    persp.aspect ||
+    (typeof window !== 'undefined' ? window.innerWidth / Math.max(1, window.innerHeight) : 16 / 9)
 
   const halfH = Math.tan(fovRad * 0.5) * dist
   const halfW = halfH * aspect
-
   const depthOffset = Math.max(-0.9, Math.min(0.9, z * 1.5))
 
   out

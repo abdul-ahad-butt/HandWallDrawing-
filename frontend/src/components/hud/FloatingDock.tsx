@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   Undo2,
@@ -15,9 +15,13 @@ import {
   Orbit,
   ZoomIn,
   ZoomOut,
+  PenLine,
+  Pencil,
+  Paintbrush,
+  Keyboard,
 } from 'lucide-react'
 import { useHandWallStore } from '@/store/useHandWallStore'
-import { NEON_PALETTE } from '@/types/handwall'
+import { NEON_PALETTE, type ToolMode } from '@/types/handwall'
 import { getRenderedVideoRect } from '@/vision/coordinateMapper'
 
 interface FloatingDockProps {
@@ -33,13 +37,29 @@ const COLOR_LABELS: Record<string, string> = {
   '#8B5CF6': 'Violet',
   '#FFB800': 'Gold',
   '#00FF9D': 'Emerald',
+  '#FF3B30': 'Crimson',
+  '#F8FAFC': 'White',
   aurora: 'Aurora',
 }
+
+const TOOL_OPTIONS: ReadonlyArray<{
+  id: ToolMode
+  label: string
+  tip: string
+  Icon: typeof PenLine
+}> = [
+  { id: 'write', label: 'Write', tip: '1-Finger Neon Write', Icon: PenLine },
+  { id: 'sketch', label: 'Sketch', tip: 'Velocity Air Sketch', Icon: Pencil },
+  { id: 'color', label: 'Color', tip: 'Airbrush / Marker Fill', Icon: Paintbrush },
+  { id: 'keyboard', label: 'Type', tip: 'Floating Air Keyboard', Icon: Keyboard },
+]
 
 export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: FloatingDockProps) {
   const {
     activeColor,
     setColor,
+    toolMode,
+    setToolMode,
     brushSize,
     setBrushSize,
     bloomIntensity,
@@ -64,14 +84,31 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
     resetZoom,
     lowLightActive,
     strokes,
+    textStamps,
     redoStack,
+    redoHistory,
     showToast,
   } = useHandWallStore()
 
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false)
+  const holdTimerRef = useRef<number | null>(null)
 
+  const hasContent = strokes.length > 0 || textStamps.length > 0
+  const hasRedo = redoStack.length > 0 || redoHistory.length > 0
   const activeZoom = viewMode === 'ar' && !arInspectOrbit ? arZoom : studioZoom
   const zoomPercent = Math.round(activeZoom * 100)
+
+  const startMouseHoldZoom = (fn: () => void) => {
+    if (holdTimerRef.current) window.clearInterval(holdTimerRef.current)
+    holdTimerRef.current = window.setInterval(fn, 180)
+  }
+
+  const stopMouseHoldZoom = () => {
+    if (holdTimerRef.current) {
+      window.clearInterval(holdTimerRef.current)
+      holdTimerRef.current = null
+    }
+  }
 
   const handleExportPng = () => {
     const arCanvas = arCanvasRef?.current ?? null
@@ -142,15 +179,39 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
 
   return (
     <div className="fixed safe-bottom inset-x-0 z-50 flex flex-col items-center px-2 sm:px-4 pointer-events-none">
-      {/* Mobile expandable Brush / Bloom / Zoom / Toggle popover */}
+      {/* Mobile expandable Tools / Brush / Bloom / Zoom popover */}
       <AnimatePresence>
         {mobileToolsOpen && (
           <motion.div
-            className="md:hidden pointer-events-auto mb-2 glass-panel px-4 py-3 w-[min(92vw,340px)] flex flex-col gap-3"
+            className="md:hidden pointer-events-auto mb-2 glass-panel px-4 py-3 w-[min(92vw,350px)] flex flex-col gap-3"
             initial={{ opacity: 0, y: 10, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.96 }}
           >
+            {/* Mobile Creative Tool Mode Selector */}
+            <div className="grid grid-cols-4 gap-1.5">
+              {TOOL_OPTIONS.map(({ id, label, Icon }) => {
+                const active = toolMode === id
+                return (
+                  <button
+                    type="button"
+                    key={id}
+                    data-hand-clickable="true"
+                    onClick={() => setToolMode(id)}
+                    aria-pressed={active}
+                    className={`flex flex-col items-center justify-center gap-0.5 py-2 rounded-xl text-[10px] font-medium border transition-all ${
+                      active
+                        ? 'bg-cyan-500/20 border-neon-cyan/50 text-neon-cyan'
+                        : 'bg-white/[0.04] border-white/10 text-muted-slate'
+                    }`}
+                  >
+                    <Icon size={15} />
+                    <span>{label}</span>
+                  </button>
+                )
+              })}
+            </div>
+
             <div className="flex items-center justify-between gap-3">
               <span className="font-mono text-[11px] text-muted-slate w-14">BRUSH</span>
               <input
@@ -185,7 +246,11 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
                 <button
                   type="button"
                   data-hand-clickable="true"
-                  onClick={zoomOut}
+                  data-hand-hold="true"
+                  onClick={() => zoomOut()}
+                  onMouseDown={() => startMouseHoldZoom(() => zoomOut())}
+                  onMouseUp={stopMouseHoldZoom}
+                  onMouseLeave={stopMouseHoldZoom}
                   className="min-w-[40px] min-h-[38px] flex items-center justify-center rounded-lg bg-white/5 text-muted-slate hover:text-neon-cyan"
                   aria-label="Zoom Out (Mobile)"
                 >
@@ -203,7 +268,11 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
                 <button
                   type="button"
                   data-hand-clickable="true"
-                  onClick={zoomIn}
+                  data-hand-hold="true"
+                  onClick={() => zoomIn()}
+                  onMouseDown={() => startMouseHoldZoom(() => zoomIn())}
+                  onMouseUp={stopMouseHoldZoom}
+                  onMouseLeave={stopMouseHoldZoom}
                   className="min-w-[40px] min-h-[38px] flex items-center justify-center rounded-lg bg-white/5 text-muted-slate hover:text-neon-cyan"
                   aria-label="Zoom In (Mobile)"
                 >
@@ -272,12 +341,45 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
         animate={{ y: 0, opacity: 1 }}
         transition={{ type: 'spring', stiffness: 300, damping: 30, delay: 0.35 }}
       >
-        <div className="glass-panel px-2.5 sm:px-3.5 lg:px-5 py-1.5 sm:py-2.5 flex flex-col sm:flex-row items-center gap-1 sm:gap-2 lg:gap-3.5 max-w-full">
-          {/* Neon ink swatches */}
-          <div className="flex items-center justify-center gap-1 sm:gap-1.5 lg:gap-2 shrink-0">
+        <div className="glass-panel px-2.5 sm:px-3.5 lg:px-4 py-1.5 sm:py-2 flex flex-col sm:flex-row items-center gap-1 sm:gap-2 lg:gap-2.5 max-w-full">
+          {/* Desktop / Tablet 4-Tool Creative Mode Strip (Write, Sketch, Color, Type) */}
+          <div
+            className="hidden sm:flex items-center p-0.5 rounded-lg bg-white/5 border border-white/10 shrink-0"
+            role="group"
+            aria-label="Creative Tool Modes"
+          >
+            {TOOL_OPTIONS.map(({ id, label, tip, Icon }) => {
+              const active = toolMode === id
+              return (
+                <button
+                  type="button"
+                  key={id}
+                  data-hand-clickable="true"
+                  onClick={() => setToolMode(id)}
+                  aria-pressed={active}
+                  data-tooltip={tip}
+                  aria-label={tip}
+                  className={`flex items-center gap-1 px-2 py-1.5 rounded-md text-[11px] font-medium transition-all ${
+                    active
+                      ? 'bg-cyan-500/20 text-neon-cyan border border-cyan-400/35 shadow-sm'
+                      : 'text-muted-slate hover:text-primary-text border border-transparent'
+                  }`}
+                >
+                  <Icon size={13} />
+                  <span className="hidden xl:inline">{label}</span>
+                </button>
+              )
+            })}
+          </div>
+
+          <div className="hidden sm:block w-px h-6 bg-white/10 shrink-0" />
+
+          {/* 8 Artistic & Neon Ink Swatches */}
+          <div className="flex items-center justify-center gap-1 lg:gap-1.5 shrink-0">
             {NEON_PALETTE.map((color) => {
               const isActive = activeColor === color
               const isAurora = color === 'aurora'
+              const glowCol = isAurora ? '#8B5CF6' : color
               return (
                 <button
                   type="button"
@@ -285,18 +387,18 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
                   data-hand-clickable="true"
                   onClick={() => setColor(color)}
                   data-tooltip={COLOR_LABELS[color]}
-                  aria-label={`Select ${COLOR_LABELS[color]} ink`}
-                  className="flex items-center justify-center min-w-[44px] min-h-[40px] sm:min-w-0 sm:min-h-0"
+                  aria-label={`Select ${COLOR_LABELS[color]} color`}
+                  className="flex items-center justify-center min-w-[38px] min-h-[38px] sm:min-w-0 sm:min-h-0"
                 >
                   <span
-                    className="block w-6 h-6 lg:w-7 lg:h-7 rounded-full transition-all duration-200 hover:scale-110"
+                    className="block w-5 h-5 lg:w-6 lg:h-6 rounded-full transition-all duration-200 hover:scale-110"
                     style={{
                       background: isAurora
                         ? 'linear-gradient(135deg, #00F0FF, #8B5CF6, #FF2E93)'
                         : color,
                       boxShadow: isActive
-                        ? `0 0 0 2px rgba(255,255,255,0.85), 0 0 12px ${isAurora ? '#8B5CF6' : color}`
-                        : `0 0 6px ${isAurora ? '#8B5CF6' : color}44`,
+                        ? `0 0 0 2px rgba(255,255,255,0.9), 0 0 12px ${glowCol}`
+                        : `0 0 5px ${glowCol}44`,
                       transform: isActive ? 'scale(1.16)' : undefined,
                     }}
                   />
@@ -305,10 +407,10 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
             })}
           </div>
 
-          {/* Desktop/Tablet inline Brush & Bloom sliders */}
+          {/* Desktop/Tablet Brush & Bloom sliders */}
           <div className="hidden md:block w-px h-6 bg-white/10 shrink-0" />
 
-          <div className="hidden md:flex flex-col gap-1 w-14 lg:w-20 shrink-0" data-tooltip="Brush Size">
+          <div className="hidden md:flex flex-col gap-1 w-14 lg:w-16 shrink-0" data-tooltip="Brush Size">
             <span className="font-mono text-[10px] text-muted-slate leading-none">BRUSH</span>
             <input
               type="range"
@@ -323,7 +425,7 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
             />
           </div>
 
-          <div className="hidden md:flex flex-col gap-1 w-14 lg:w-20 shrink-0" data-tooltip="Bloom Glow">
+          <div className="hidden md:flex flex-col gap-1 w-14 lg:w-16 shrink-0" data-tooltip="Bloom Glow">
             <span className="font-mono text-[10px] text-muted-slate leading-none">BLOOM</span>
             <input
               type="range"
@@ -338,19 +440,23 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
             />
           </div>
 
-          {/* Wide Pull-Back Zoom Out / 100% / Zoom In */}
+          {/* Hold-to-Zoom - / % / + */}
           <div className="hidden md:block w-px h-6 bg-white/10 shrink-0" />
           <div
             className="hidden md:flex items-center gap-0.5 rounded-lg bg-white/5 border border-white/10 px-1 py-0.5 shrink-0"
             role="group"
-            aria-label="Camera Zoom Controls"
+            aria-label="Real-Time Camera Zoom Controls"
           >
             <button
               type="button"
               data-hand-clickable="true"
-              onClick={zoomOut}
+              data-hand-hold="true"
+              onClick={() => zoomOut()}
+              onMouseDown={() => startMouseHoldZoom(() => zoomOut())}
+              onMouseUp={stopMouseHoldZoom}
+              onMouseLeave={stopMouseHoldZoom}
               aria-label="Zoom Out"
-              data-tooltip="Zoom Out (-)"
+              data-tooltip="Hold Zoom Out (-)"
               className="p-1.5 rounded-md text-muted-slate hover:text-neon-cyan hover:bg-white/5 transition-colors"
             >
               <ZoomOut size={14} />
@@ -359,18 +465,22 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
               type="button"
               data-hand-clickable="true"
               onClick={resetZoom}
-              aria-label="Reset Zoom to Default"
+              aria-label="Reset Zoom"
               data-tooltip="Reset Zoom (0)"
-              className="px-1.5 py-1 rounded-md font-mono text-[10px] text-primary-text hover:text-neon-cyan hover:bg-white/5 transition-colors min-w-[40px]"
+              className="px-1 py-1 rounded-md font-mono text-[10px] text-primary-text hover:text-neon-cyan hover:bg-white/5 transition-colors min-w-[38px]"
             >
               {zoomPercent}%
             </button>
             <button
               type="button"
               data-hand-clickable="true"
-              onClick={zoomIn}
+              data-hand-hold="true"
+              onClick={() => zoomIn()}
+              onMouseDown={() => startMouseHoldZoom(() => zoomIn())}
+              onMouseUp={stopMouseHoldZoom}
+              onMouseLeave={stopMouseHoldZoom}
               aria-label="Zoom In"
-              data-tooltip="Zoom In (+)"
+              data-tooltip="Hold Zoom In (+)"
               className="p-1.5 rounded-md text-muted-slate hover:text-neon-cyan hover:bg-white/5 transition-colors"
             >
               <ZoomIn size={14} />
@@ -380,52 +490,52 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
           <div className="hidden sm:block w-px h-6 bg-white/10 shrink-0" />
 
           {/* Actions */}
-          <div className="flex items-center justify-center gap-0.5 sm:gap-1 shrink-0">
+          <div className="flex items-center justify-center gap-0.5 shrink-0">
             <button
               type="button"
               data-hand-clickable="true"
               onClick={undoStroke}
-              disabled={strokes.length === 0}
+              disabled={!hasContent}
               aria-label="Undo Stroke"
-              className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:p-1.5 lg:p-2 flex items-center justify-center rounded-lg text-muted-slate hover:text-primary-text hover:bg-white/5 disabled:opacity-30 transition-all"
+              className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 sm:p-1.5 flex items-center justify-center rounded-lg text-muted-slate hover:text-primary-text hover:bg-white/5 disabled:opacity-30 transition-all"
               data-tooltip="Undo"
             >
-              <Undo2 size={16} />
+              <Undo2 size={15} />
             </button>
             <button
               type="button"
               data-hand-clickable="true"
               onClick={redoStroke}
-              disabled={redoStack.length === 0}
+              disabled={!hasRedo}
               aria-label="Redo Stroke"
-              className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:p-1.5 lg:p-2 flex items-center justify-center rounded-lg text-muted-slate hover:text-primary-text hover:bg-white/5 disabled:opacity-30 transition-all"
+              className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 sm:p-1.5 flex items-center justify-center rounded-lg text-muted-slate hover:text-primary-text hover:bg-white/5 disabled:opacity-30 transition-all"
               data-tooltip="Redo"
             >
-              <Redo2 size={16} />
+              <Redo2 size={15} />
             </button>
             <button
               type="button"
               data-hand-clickable="true"
               onClick={resetCamera}
               aria-label="Reset 3D Camera"
-              className="hidden md:flex md:p-1.5 lg:p-2 items-center justify-center rounded-lg text-muted-slate hover:text-neon-cyan hover:bg-cyan-900/20 transition-all"
+              className="hidden md:flex md:p-1.5 items-center justify-center rounded-lg text-muted-slate hover:text-neon-cyan hover:bg-cyan-900/20 transition-all"
               data-tooltip="Reset Camera"
             >
-              <RotateCcw size={15} />
+              <RotateCcw size={14} />
             </button>
             <button
               type="button"
               data-hand-clickable="true"
               onClick={() => clearStrokes(false)}
-              disabled={strokes.length === 0}
+              disabled={!hasContent}
               aria-label="Clear Canvas"
-              className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:p-1.5 lg:p-2 flex items-center justify-center rounded-lg text-muted-slate hover:text-red-400 hover:bg-red-900/20 disabled:opacity-30 transition-all"
+              className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 sm:p-1.5 flex items-center justify-center rounded-lg text-muted-slate hover:text-red-400 hover:bg-red-900/20 disabled:opacity-30 transition-all"
               data-tooltip="Clear Canvas"
             >
-              <Trash2 size={16} />
+              <Trash2 size={15} />
             </button>
 
-            <div className="hidden md:block w-px h-6 bg-white/10 mx-1 shrink-0" />
+            <div className="hidden md:block w-px h-6 bg-white/10 mx-0.5 shrink-0" />
 
             {viewMode === 'ar' && (
               <button
@@ -434,15 +544,14 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
                 onClick={toggleArInspectOrbit}
                 aria-label="Toggle 3D Inspect Orbit"
                 aria-pressed={arInspectOrbit}
-                className={`hidden md:flex items-center gap-1 p-1.5 lg:px-2 lg:py-1.5 rounded-lg text-xs transition-all ${
+                className={`hidden md:flex items-center gap-1 p-1.5 rounded-lg text-xs transition-all ${
                   arInspectOrbit
                     ? 'text-electric-violet bg-violet-900/30 border border-violet-400/30'
                     : 'text-muted-slate hover:bg-white/5 border border-transparent'
                 }`}
-                data-tooltip={arInspectOrbit ? '3D Inspect ON (Orbit)' : '3D Inspect (Lock AR Camera)'}
+                data-tooltip={arInspectOrbit ? '3D Inspect ON (Orbit)' : '3D Inspect'}
               >
                 <Orbit size={15} />
-                <span className="hidden xl:inline font-medium">3D Inspect</span>
               </button>
             )}
             <button
@@ -450,7 +559,7 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
               data-hand-clickable="true"
               onClick={toggleHandRig}
               aria-label={showHandRig ? 'Hide 3D Hand Rig' : 'Show 3D Hand Rig'}
-              className={`hidden md:flex p-1.5 lg:p-2 rounded-lg transition-all ${showHandRig ? 'text-electric-violet bg-violet-900/20' : 'text-muted-slate hover:bg-white/5'}`}
+              className={`hidden md:flex p-1.5 rounded-lg transition-all ${showHandRig ? 'text-electric-violet bg-violet-900/20' : 'text-muted-slate hover:bg-white/5'}`}
               data-tooltip={showHandRig ? 'Hide Hand Rig' : 'Show Hand Rig'}
             >
               {showHandRig ? <Eye size={15} /> : <EyeOff size={15} />}
@@ -460,8 +569,8 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
               data-hand-clickable="true"
               onClick={toggleMouseMode}
               aria-label="Toggle Mouse Air-Write Mode"
-              className={`hidden md:flex p-1.5 lg:p-2 rounded-lg transition-all ${mouseMode ? 'text-neon-cyan bg-cyan-900/20' : 'text-muted-slate hover:bg-white/5'}`}
-              data-tooltip={mouseMode ? 'Mouse Air-Write ON' : 'Hand Tracking Mode'}
+              className={`hidden md:flex p-1.5 rounded-lg transition-all ${mouseMode ? 'text-neon-cyan bg-cyan-900/20' : 'text-muted-slate hover:bg-white/5'}`}
+              data-tooltip={mouseMode ? 'Mouse Mode ON' : 'Hand Tracking Mode'}
             >
               <Mouse size={15} />
             </button>
@@ -471,21 +580,21 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
                 data-hand-clickable="true"
                 onClick={toggleCameraPiP}
                 aria-label="Toggle Camera PiP"
-                className={`hidden md:flex p-1.5 lg:p-2 rounded-lg transition-all ${showCameraPiP ? 'text-matrix-emerald bg-emerald-900/20' : 'text-muted-slate hover:bg-white/5'}`}
+                className={`hidden md:flex p-1.5 rounded-lg transition-all ${showCameraPiP ? 'text-matrix-emerald bg-emerald-900/20' : 'text-muted-slate hover:bg-white/5'}`}
                 data-tooltip="Toggle Camera PiP"
               >
                 <Camera size={15} />
               </button>
             )}
 
-            <div className="hidden sm:block w-px h-6 bg-white/10 mx-1 shrink-0" />
+            <div className="hidden sm:block w-px h-6 bg-white/10 mx-0.5 shrink-0" />
 
             <button
               type="button"
               data-hand-clickable="true"
               onClick={() => setMobileToolsOpen((v) => !v)}
-              aria-label="Brush and view options"
-              className={`md:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg transition-all ${mobileToolsOpen ? 'text-neon-cyan bg-cyan-900/25' : 'text-muted-slate'}`}
+              aria-label="Tools and zoom options"
+              className={`md:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg transition-all ${mobileToolsOpen ? 'text-neon-cyan bg-cyan-900/25' : 'text-muted-slate'}`}
             >
               <SlidersHorizontal size={16} />
             </button>
@@ -493,22 +602,22 @@ export function FloatingDock({ glRef, arCanvasRef, videoRef, onSaveSession }: Fl
               type="button"
               data-hand-clickable="true"
               onClick={onSaveSession}
-              disabled={strokes.length === 0}
+              disabled={!hasContent}
               aria-label="Save Session"
-              className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:p-1.5 lg:p-2 flex items-center justify-center rounded-lg text-muted-slate hover:text-solar-gold hover:bg-yellow-900/20 disabled:opacity-30 transition-all"
+              className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 sm:p-1.5 flex items-center justify-center rounded-lg text-muted-slate hover:text-solar-gold hover:bg-yellow-900/20 disabled:opacity-30 transition-all"
               data-tooltip="Save Session"
             >
-              <Save size={16} />
+              <Save size={15} />
             </button>
             <button
               type="button"
               data-hand-clickable="true"
               onClick={handleExportPng}
               aria-label="Export HD PNG"
-              className="min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:p-1.5 lg:p-2 flex items-center justify-center rounded-lg text-muted-slate hover:text-matrix-emerald hover:bg-emerald-900/20 transition-all"
+              className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 sm:p-1.5 flex items-center justify-center rounded-lg text-muted-slate hover:text-matrix-emerald hover:bg-emerald-900/20 transition-all"
               data-tooltip="Export PNG"
             >
-              <Download size={16} />
+              <Download size={15} />
             </button>
           </div>
         </div>

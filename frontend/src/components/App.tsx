@@ -11,6 +11,7 @@ import { CameraPiP } from './hud/CameraPiP'
 import { GestureGuideDrawer } from './hud/GestureGuideDrawer'
 import { OnboardingToast } from './hud/OnboardingToast'
 import { HandCursorOverlay } from './hud/HandCursorOverlay'
+import { AirKeyboardOverlay } from './hud/AirKeyboardOverlay'
 import { useHandWallStore, liveRefs } from '@/store/useHandWallStore'
 import { useHandTrackingWS } from '@/hooks/useHandTrackingWS'
 import { apiClient } from '@/lib/apiClient'
@@ -160,6 +161,7 @@ export function App() {
   const lastColorSwitchToastRef = useRef(0)
 
   const [browserStream, setBrowserStream] = useState<MediaStream | null>(null)
+  const [hwZoomRatio, setHwZoomRatio] = useState(1.0)
 
   const viewMode = useHandWallStore((s) => s.viewMode)
   const arInspectOrbit = useHandWallStore((s) => s.arInspectOrbit)
@@ -170,9 +172,11 @@ export function App() {
   const minCutoff = useHandWallStore((s) => s.minCutoff)
   const beta = useHandWallStore((s) => s.beta)
   const strokes = useHandWallStore((s) => s.strokes)
+  const textStamps = useHandWallStore((s) => s.textStamps)
 
   const {
     pushStroke,
+    addTextStamp,
     clearStrokes,
     setSessions,
     setLoadedSession,
@@ -410,6 +414,17 @@ export function App() {
     }
   }, [])
 
+  // Blend hardware UVC zoom smoothly when webcam exposes capabilities.zoom
+  useEffect(() => {
+    let active = true
+    trackerRef.current?.applyHardwareZoom(arZoom).then((ratio) => {
+      if (active) setHwZoomRatio(ratio)
+    })
+    return () => {
+      active = false
+    }
+  }, [arZoom])
+
   // Keep One-Euro Filter calibration sliders synced live
   useEffect(() => {
     trackerRef.current?.processor.setFilterParams(minCutoff, beta)
@@ -466,12 +481,12 @@ export function App() {
   }, [fetchSessions])
 
   const handleSaveSession = useCallback(async () => {
-    if (strokes.length === 0) return
+    if (strokes.length === 0 && textStamps.length === 0) return
     const name = `Artwork ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
-    const { source } = await apiClient.createSession(name, strokes)
+    const { source } = await apiClient.createSession(name, strokes, textStamps)
     await fetchSessions()
     showToast(source === 'api' ? `Saved "${name}"` : `Saved offline "${name}"`)
-  }, [strokes, fetchSessions, showToast])
+  }, [strokes, textStamps, fetchSessions, showToast])
 
   const handleLoadSession = useCallback(
     (session: Session) => {
@@ -479,16 +494,18 @@ export function App() {
       const loaded: Stroke3D[] = session.strokes.map((s: any) => ({
         id: s.id,
         color: s.color,
+        strokeKind: s.strokeKind ?? s.kind ?? 'neon',
         points: s.points,
         brushSize: s.brush_size ?? s.brushSize ?? 0.022,
         createdAt: s.created_at ?? s.createdAt ?? Date.now(),
       }))
       loaded.forEach((stroke) => pushStroke(stroke))
+      ;(session.textStamps ?? []).forEach((stamp) => addTextStamp(stamp))
       setLoadedSession(session.id)
       useHandWallStore.getState().toggleGestureGuide()
       showToast(`Loaded "${session.name}"`)
     },
-    [clearStrokes, pushStroke, setLoadedSession, showToast]
+    [clearStrokes, pushStroke, addTextStamp, setLoadedSession, showToast]
   )
 
   const handleRenameSession = useCallback(
@@ -510,6 +527,7 @@ export function App() {
   )
 
   const showThreeScene = viewMode === 'studio' || arInspectOrbit
+  const videoCssScale = Number((arZoom / Math.max(1, hwZoomRatio)).toFixed(3))
 
   return (
     <div
@@ -517,7 +535,7 @@ export function App() {
         viewMode === 'ar' ? 'bg-black' : 'bg-obsidian'
       }`}
     >
-      {/* Wide uncropped object-contain camera video layer scaled by arZoom */}
+      {/* Wide uncropped object-contain camera video layer blended smoothly with hardware & stage zoom */}
       {trackingEngine === 'browser_gpu' && (
         <video
           ref={videoRef}
@@ -525,11 +543,12 @@ export function App() {
           muted
           autoPlay
           aria-label="Live AR camera feed"
-          className={`fixed inset-0 w-full h-full object-contain z-0 pointer-events-none transition-[opacity,transform] duration-150 ease-out ${
+          className={`fixed inset-0 w-full h-full object-contain z-0 pointer-events-none transition-[opacity,transform] duration-75 ease-out ${
             viewMode === 'ar' ? 'opacity-100' : 'opacity-0'
           }`}
           style={{
-            transform: `scale(${arZoom}) scaleX(-1)`,
+            transform: `scale(${videoCssScale}) scaleX(-1)`,
+            transformOrigin: 'center center',
             filter: lowLightActive ? 'brightness(1.22) contrast(1.1)' : undefined,
           }}
         />
@@ -540,8 +559,8 @@ export function App() {
         <img
           src="/api/video/feed"
           alt="Live Python AR camera feed"
-          className="fixed inset-0 w-full h-full object-contain z-0 pointer-events-none transition-transform duration-150 ease-out"
-          style={{ transform: `scale(${arZoom})` }}
+          className="fixed inset-0 w-full h-full object-contain z-0 pointer-events-none transition-transform duration-75 ease-out"
+          style={{ transform: `scale(${arZoom})`, transformOrigin: 'center center' }}
         />
       )}
 
@@ -555,6 +574,7 @@ export function App() {
       <TopStatusBar />
       <StatusBanner />
       <ActionToast />
+      <AirKeyboardOverlay />
       <FloatingDock
         glRef={glRef}
         arCanvasRef={arCanvasRef}

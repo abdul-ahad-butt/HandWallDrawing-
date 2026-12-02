@@ -60,9 +60,9 @@ const PINKY_TIP = 20
 const MAX_JUMP_NORM = 0.12 // 12% viewport jump break protection
 const NO_HAND_DEBOUNCE_MS = 400 // Continuous absence needed before emitting NO_HAND
 const MID_STROKE_OCCLUSION_MS = 180 // Brief dim-light dropout grace mid-stroke
-const PINCH_ENTER_RATIO = 0.36
-const PINCH_EXIT_RATIO = 0.48
-const WRITE_MIN_PINCH_RATIO = 0.46
+const PINCH_ENTER_RATIO = 0.28 // Tight "pencil-grab" pinch (thumb + index touching)
+const PINCH_EXIT_RATIO = 0.38 // Clean hysteresis exit
+const WRITE_MIN_PINCH_RATIO = 0.36
 
 function dist2d(a: LandmarkPoint, b: LandmarkPoint): number {
   return Math.hypot(a.x - b.x, a.y - b.y)
@@ -240,7 +240,7 @@ export class ARHandGestureProcessor {
     const pinchRatio = Number((pinchDist / palmScale).toFixed(3))
 
     const enterPinch = Math.min(PINCH_ENTER_RATIO, opts.pinchThreshold || PINCH_ENTER_RATIO)
-    const exitPinch = Math.max(PINCH_EXIT_RATIO, enterPinch + 0.12)
+    const exitPinch = Math.max(PINCH_EXIT_RATIO, enterPinch + 0.10)
     this.isPinching = this.isPinching ? pinchRatio <= exitPinch : pinchRatio < enterPinch
 
     // Smooth pinch cursor midpoint with dedicated OneEuroFilter(1.4, 0.04)
@@ -344,6 +344,28 @@ export class BrowserHandTracker {
   private lastFpsTs: number | null = null
 
   public readonly processor = new ARHandGestureProcessor()
+  private hwZoomMin: number | null = null
+  private hwZoomMax: number | null = null
+
+  async applyHardwareZoom(targetArZoom: number): Promise<number> {
+    const track = this.stream?.getVideoTracks()[0]
+    if (!track || this.hwZoomMin === null || this.hwZoomMax === null || this.hwZoomMin <= 0) {
+      return 1.0
+    }
+    const desiredRatio = Math.max(1.0, targetArZoom)
+    const targetVal = Math.max(
+      this.hwZoomMin,
+      Math.min(this.hwZoomMax, this.hwZoomMin * desiredRatio)
+    )
+    try {
+      await track.applyConstraints({
+        advanced: [{ zoom: targetVal } as MediaTrackConstraintSet],
+      })
+      return Math.max(1.0, targetVal / this.hwZoomMin)
+    } catch {
+      return 1.0
+    }
+  }
 
   async initLandmarker(): Promise<'GPU' | 'CPU'> {
     if (this.landmarker) return this.delegate
@@ -426,10 +448,15 @@ export class BrowserHandTracker {
       const caps = track?.getCapabilities?.() as (MediaTrackCapabilities & {
         zoom?: { min?: number; max?: number }
       }) | undefined
-      if (track && caps?.zoom?.min !== undefined) {
+      if (track && caps?.zoom?.min !== undefined && caps?.zoom?.max !== undefined) {
+        this.hwZoomMin = caps.zoom.min
+        this.hwZoomMax = caps.zoom.max
         await track
           .applyConstraints({ advanced: [{ zoom: caps.zoom.min } as MediaTrackConstraintSet] })
           .catch(() => {})
+      } else {
+        this.hwZoomMin = null
+        this.hwZoomMax = null
       }
 
       videoEl.srcObject = this.stream

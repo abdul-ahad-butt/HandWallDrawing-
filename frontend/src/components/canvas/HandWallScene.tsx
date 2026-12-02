@@ -315,7 +315,7 @@ function CameraRig() {
       }
 
       if (liveRefs.zoomDelta !== 0) {
-        radius.current = Math.max(2.5, Math.min(16.0, radius.current - liveRefs.zoomDelta * 2.6))
+        radius.current = Math.max(2.0, Math.min(18.0, radius.current - liveRefs.zoomDelta * 2.6))
         liveRefs.zoomDelta = 0
         const nextZoom = Number(distanceToStudioZoom(radius.current).toFixed(2))
         if (Math.abs(nextZoom - lastSyncedZoom.current) >= 0.03) {

@@ -2,8 +2,9 @@ import { useEffect, useRef } from 'react'
 import { liveRefs, useHandWallStore } from '@/store/useHandWallStore'
 import { toScreenPx } from '@/vision/coordinateMapper'
 
-const DWELL_MS = 450
-const CLICK_COOLDOWN_MS = 650
+const DEFAULT_DWELL_MS = 380
+const CLICK_COOLDOWN_MS = 500
+const HOLD_REPEAT_INTERVAL_MS = 180
 const HIT_PAD_PX = 10
 const RING_RADIUS = 18
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
@@ -75,6 +76,8 @@ export function HandCursorOverlay() {
     let hoveredEl: HTMLElement | null = null
     let dwellTarget: HTMLElement | null = null
     let dwellStartMs: number | null = null
+    let holdingRepeats = false
+    let nextRepeatMs = 0
     let cooldownUntilMs = 0
     let rippleUntilMs = 0
 
@@ -85,6 +88,8 @@ export function HandCursorOverlay() {
       }
       dwellTarget = null
       dwellStartMs = null
+      holdingRepeats = false
+      nextRepeatMs = 0
     }
 
     const tick = (nowMs: number) => {
@@ -126,29 +131,47 @@ export function HandCursorOverlay() {
         if (hoveredEl) hoveredEl.setAttribute('data-hand-hover', 'true')
         dwellTarget = hit
         dwellStartMs = hit ? nowMs : null
+        holdingRepeats = false
+        nextRepeatMs = 0
       }
 
       let progress = 0
       const isSlider = hit instanceof HTMLInputElement && hit.type === 'range'
+      const isHoldRepeat = hit?.getAttribute('data-hand-hold') === 'true'
+      const customDwell = Number(hit?.getAttribute('data-hand-dwell') || 0)
+      const dwellDuration = customDwell > 0 ? customDwell : DEFAULT_DWELL_MS
 
       if (hit && isSlider) {
         scrubRangeSlider(hit, x)
         dwellStartMs = null
         if (labelRef.current) labelRef.current.textContent = 'SLIDE'
+      } else if (hit && isHoldRepeat && holdingRepeats) {
+        progress = 1
+        if (labelRef.current) labelRef.current.textContent = 'ZOOM'
+        if (nowMs >= nextRepeatMs) {
+          hit.click()
+          nextRepeatMs = nowMs + HOLD_REPEAT_INTERVAL_MS
+          rippleUntilMs = nowMs + 220
+        }
       } else if (hit && nowMs >= cooldownUntilMs) {
         if (dwellTarget !== hit || dwellStartMs === null) {
           dwellTarget = hit
           dwellStartMs = nowMs
         }
-        progress = Math.min(1, Math.max(0, (nowMs - dwellStartMs) / DWELL_MS))
-        if (labelRef.current) labelRef.current.textContent = 'HOLD'
+        progress = Math.min(1, Math.max(0, (nowMs - dwellStartMs) / dwellDuration))
+        if (labelRef.current) labelRef.current.textContent = isHoldRepeat ? 'HOLD' : 'PINCH'
 
         if (progress >= 1) {
           hit.click()
-          cooldownUntilMs = nowMs + CLICK_COOLDOWN_MS
-          rippleUntilMs = nowMs + 320
-          dwellStartMs = null
-          progress = 0
+          rippleUntilMs = nowMs + 280
+          if (isHoldRepeat) {
+            holdingRepeats = true
+            nextRepeatMs = nowMs + HOLD_REPEAT_INTERVAL_MS
+          } else {
+            cooldownUntilMs = nowMs + CLICK_COOLDOWN_MS
+            dwellStartMs = null
+            progress = 0
+          }
         }
       } else {
         if (labelRef.current) labelRef.current.textContent = ''
@@ -162,7 +185,7 @@ export function HandCursorOverlay() {
 
       if (rippleRef.current) {
         if (nowMs < rippleUntilMs) {
-          const t = 1 - (rippleUntilMs - nowMs) / 320
+          const t = 1 - (rippleUntilMs - nowMs) / 280
           rippleRef.current.style.opacity = String(Math.max(0, 1 - t))
           rippleRef.current.style.transform = `translate(-50%, -50%) scale(${(1 + t * 1.1).toFixed(2)})`
         } else {
@@ -180,7 +203,7 @@ export function HandCursorOverlay() {
 
   return (
     <div
-      className="fixed inset-0 z-[60] pointer-events-none overflow-hidden"
+      className="fixed inset-0 z-[70] pointer-events-none overflow-hidden"
       aria-hidden="true"
     >
       <div
@@ -188,11 +211,10 @@ export function HandCursorOverlay() {
         className="fixed top-0 left-0 pointer-events-none"
         style={{
           opacity: 0,
-          transition: 'opacity 100ms ease',
+          transition: 'opacity 90ms ease',
           willChange: 'transform',
         }}
       >
-        {/* Confirmation ripple on click */}
         <div
           ref={rippleRef}
           className="absolute top-0 left-0 w-11 h-11 rounded-full border-2 border-neon-cyan"
@@ -203,7 +225,6 @@ export function HandCursorOverlay() {
           }}
         />
 
-        {/* Dwell progress ring */}
         <svg
           width="46"
           height="46"
@@ -214,8 +235,8 @@ export function HandCursorOverlay() {
             cx="23"
             cy="23"
             r={RING_RADIUS}
-            fill="rgba(5, 7, 14, 0.35)"
-            stroke="rgba(255, 184, 0, 0.35)"
+            fill="rgba(5, 7, 14, 0.38)"
+            stroke="rgba(255, 184, 0, 0.42)"
             strokeWidth="2.5"
           />
           <circle

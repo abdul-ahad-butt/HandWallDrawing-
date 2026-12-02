@@ -1,4 +1,4 @@
-// Shared TypeScript interfaces for HandWall WebSocket packets, strokes, AR tracking & gestures
+// Shared TypeScript interfaces for HandWall telemetry, creative tools, AR tracking & gestures
 
 export type GestureType =
   | 'DRAW_3D'
@@ -20,6 +20,9 @@ export type HandGestureState =
   | 'HAND_DETECTED_IDLE'
   | 'DRAWING_SINGLE_FINGER'
   | 'CURSOR_PINCH'
+
+export type ToolMode = 'write' | 'sketch' | 'color' | 'keyboard'
+export type StrokeKind = 'neon' | 'sketch' | 'color'
 
 export interface VideoDisplayRect {
   left: number
@@ -68,6 +71,7 @@ export interface StrokePoint {
   z: number
   nx?: number
   ny?: number
+  v?: number // normalized speed factor for velocity-sensitive Air Sketch
 }
 
 export interface Stroke3D {
@@ -75,6 +79,20 @@ export interface Stroke3D {
   color: string
   points: StrokePoint[]
   brushSize: number
+  strokeKind?: StrokeKind
+  createdAt: number
+}
+
+export interface TextStamp {
+  id: string
+  text: string
+  color: string
+  x: number
+  y: number
+  z: number
+  nx: number
+  ny: number
+  fontSize: number
   createdAt: number
 }
 
@@ -82,6 +100,7 @@ export interface Session {
   id: string | number
   name: string
   strokes: Stroke3D[]
+  textStamps?: TextStamp[]
   stroke_count?: number
   created_at: string | number
   updated_at: string | number
@@ -121,6 +140,8 @@ export const NEON_COLORS = {
   violet: '#8B5CF6',
   gold: '#FFB800',
   emerald: '#00FF9D',
+  crimson: '#FF3B30',
+  white: '#F8FAFC',
   aurora: 'aurora',
 } as const
 
@@ -132,6 +153,8 @@ export const NEON_PALETTE: string[] = [
   NEON_COLORS.violet,
   NEON_COLORS.gold,
   NEON_COLORS.emerald,
+  NEON_COLORS.crimson,
+  NEON_COLORS.white,
   NEON_COLORS.aurora,
 ]
 

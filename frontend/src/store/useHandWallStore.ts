@@ -13,6 +13,8 @@ import type {
   HandGestureState,
   LandmarkPoint,
   VideoDisplayRect,
+  ToolMode,
+  TextStamp,
 } from '@/types/handwall'
 import {
   DEFAULT_BLOOM_INTENSITY,
@@ -70,6 +72,7 @@ export function applyTrackingPacket(packet: TrackingPacket) {
     liveRefs.cursorNorm = { sx, sy, z: tip.z }
     liveRefs.cursor3d = normalizedViewportToARWorld(sx, sy, tip.z, vw, vh)
     liveRefs.arMirroredLandmarks = packet.landmarks
+    liveRefs.tipMirrored = tip
   } else {
     liveRefs.cursor3d = packet.cursor_3d
   }
@@ -99,6 +102,8 @@ export interface ShatterBurstItem {
 
 export type DrawerTab = 'gestures' | 'calibration' | 'sessions'
 
+type HistoryEntry = { type: 'stroke'; item: Stroke3D } | { type: 'stamp'; item: TextStamp }
+
 interface HandWallState {
   // Modes & Engine
   viewMode: ViewMode
@@ -114,6 +119,13 @@ interface HandWallState {
   browserCamActive: boolean
   browserCamError: string | null
 
+  // Creative Tool Suite & Air Keyboard
+  toolMode: ToolMode
+  lastDrawTool: 'write' | 'sketch' | 'color'
+  keyboardOpen: boolean
+  typedBuffer: string
+  textStamps: TextStamp[]
+
   // Connection (Python backend WS)
   wsConnected: boolean
   wsLatency: number
@@ -124,6 +136,8 @@ interface HandWallState {
   // Drawing
   strokes: Stroke3D[]
   redoStack: Stroke3D[]
+  undoHistory: HistoryEntry[]
+  redoHistory: HistoryEntry[]
   shatterBursts: ShatterBurstItem[]
   activeColor: string
   colorIndex: number
@@ -169,11 +183,20 @@ interface HandWallState {
   setGestureState4: (state: HandGestureState) => void
   setArZoom: (zoom: number) => void
   setStudioZoom: (zoom: number) => void
-  zoomIn: () => void
-  zoomOut: () => void
+  zoomIn: (step?: number) => void
+  zoomOut: (step?: number) => void
   resetZoom: () => void
   setBrowserCamState: (active: boolean, error?: string | null, delegate?: 'GPU' | 'CPU') => void
   setLowLightActive: (v: boolean) => void
+
+  setToolMode: (mode: ToolMode) => void
+  setKeyboardOpen: (open: boolean) => void
+  setTypedBuffer: (val: string) => void
+  appendTypedChar: (ch: string) => void
+  backspaceTypedChar: () => void
+  clearTypedBuffer: () => void
+  addTextStamp: (stamp: TextStamp) => void
+
   setWsConnected: (v: boolean) => void
   setWsTelemetry: (latency: number, fps: number, camera: boolean) => void
   setBrowserRelayActive: (v: boolean) => void
@@ -246,6 +269,13 @@ export const useHandWallStore = create<HandWallState>()(
     browserCamActive: false,
     browserCamError: null,
 
+    // Creative Tools & Air Keyboard
+    toolMode: 'write',
+    lastDrawTool: 'write',
+    keyboardOpen: false,
+    typedBuffer: '',
+    textStamps: [],
+
     // Connection
     wsConnected: false,
     wsLatency: 0,
@@ -253,9 +283,11 @@ export const useHandWallStore = create<HandWallState>()(
     cameraActive: false,
     browserRelayActive: false,
 
-    // Drawing (crisp neon pen defaults)
+    // Drawing
     strokes: [],
     redoStack: [],
+    undoHistory: [],
+    redoHistory: [],
     shatterBursts: [],
     activeColor: NEON_PALETTE[0],
     colorIndex: 0,
@@ -274,7 +306,7 @@ export const useHandWallStore = create<HandWallState>()(
     smoothingPreset: 'balanced',
     minCutoff: 1.6,
     beta: 0.05,
-    pinchThreshold: 0.36,
+    pinchThreshold: 0.28,
     lowLightBoost: true,
 
     // UI
@@ -299,25 +331,23 @@ export const useHandWallStore = create<HandWallState>()(
     setFistClearEnabled: (fistClearEnabled) => set({ fistClearEnabled }),
     setHandLockState: (handLockState) => set({ handLockState }),
     setGestureState4: (gestureState) => set({ gestureState }),
-    setArZoom: (v) => set({ arZoom: Math.max(0.6, Math.min(2.2, Number(v.toFixed(2)))) }),
+    setArZoom: (v) => set({ arZoom: Math.max(0.4, Math.min(3.0, Number(v.toFixed(2)))) }),
     setStudioZoom: (v) => set({ studioZoom: Math.max(0.4, Math.min(2.5, Number(v.toFixed(2)))) }),
-    zoomIn: () =>
+    zoomIn: (step) =>
       set((s) =>
         s.viewMode === 'ar' && !s.arInspectOrbit
-          ? { arZoom: Math.min(2.2, Number((s.arZoom + 0.15).toFixed(2))) }
-          : { studioZoom: Math.min(2.5, Number((s.studioZoom + 0.2).toFixed(2))) }
+          ? { arZoom: Math.min(3.0, Number((s.arZoom + (step ?? 0.15)).toFixed(2))) }
+          : { studioZoom: Math.min(2.5, Number((s.studioZoom + (step ?? 0.2)).toFixed(2))) }
       ),
-    zoomOut: () =>
+    zoomOut: (step) =>
       set((s) =>
         s.viewMode === 'ar' && !s.arInspectOrbit
-          ? { arZoom: Math.max(0.6, Number((s.arZoom - 0.15).toFixed(2))) }
-          : { studioZoom: Math.max(0.4, Number((s.studioZoom - 0.2).toFixed(2))) }
+          ? { arZoom: Math.max(0.4, Number((s.arZoom - (step ?? 0.15)).toFixed(2))) }
+          : { studioZoom: Math.max(0.4, Number((s.studioZoom - (step ?? 0.2)).toFixed(2))) }
       ),
     resetZoom: () =>
       set((s) =>
-        s.viewMode === 'ar' && !s.arInspectOrbit
-          ? { arZoom: 0.85 }
-          : { studioZoom: 1.0 }
+        s.viewMode === 'ar' && !s.arInspectOrbit ? { arZoom: 0.85 } : { studioZoom: 1.0 }
       ),
     setBrowserCamState: (active, error = null, delegate) =>
       set((s) => ({
@@ -326,6 +356,40 @@ export const useHandWallStore = create<HandWallState>()(
         gpuDelegate: delegate ?? s.gpuDelegate,
       })),
     setLowLightActive: (lowLightActive) => set({ lowLightActive }),
+
+    setToolMode: (mode) =>
+      set((s) => {
+        if (mode === 'keyboard') {
+          const nextOpen = s.toolMode === 'keyboard' ? !s.keyboardOpen : true
+          return {
+            toolMode: nextOpen ? 'keyboard' : s.lastDrawTool,
+            keyboardOpen: nextOpen,
+          }
+        }
+        return {
+          toolMode: mode,
+          lastDrawTool: mode,
+          keyboardOpen: false,
+        }
+      }),
+    setKeyboardOpen: (open) =>
+      set((s) => ({
+        keyboardOpen: open,
+        toolMode: open ? 'keyboard' : s.lastDrawTool,
+      })),
+    setTypedBuffer: (typedBuffer) => set({ typedBuffer }),
+    appendTypedChar: (ch) =>
+      set((s) => ({ typedBuffer: s.typedBuffer.length < 180 ? s.typedBuffer + ch : s.typedBuffer })),
+    backspaceTypedChar: () =>
+      set((s) => ({ typedBuffer: s.typedBuffer.slice(0, -1) })),
+    clearTypedBuffer: () => set({ typedBuffer: '' }),
+    addTextStamp: (stamp) =>
+      set((s) => ({
+        textStamps: [...s.textStamps, stamp],
+        undoHistory: [...s.undoHistory, { type: 'stamp', item: stamp }],
+        redoHistory: [],
+        redoStack: [],
+      })),
 
     setWsConnected: (v) => set({ wsConnected: v }),
     setWsTelemetry: (latency, fps, camera) =>
@@ -337,22 +401,65 @@ export const useHandWallStore = create<HandWallState>()(
     setCalibration: (partial) => set((s) => ({ ...s, ...partial })),
 
     pushStroke: (stroke) =>
-      set((s) => ({ strokes: [...s.strokes, stroke], redoStack: [] })),
+      set((s) => ({
+        strokes: [...s.strokes, stroke],
+        undoHistory: [...s.undoHistory, { type: 'stroke', item: stroke }],
+        redoStack: [],
+        redoHistory: [],
+      })),
 
     undoStroke: () =>
       set((s) => {
-        if (s.strokes.length === 0) return s
-        const last = s.strokes[s.strokes.length - 1]
-        const bursts = sampleBurstPoints([last], 160)
-        return {
-          strokes: s.strokes.slice(0, -1),
-          redoStack: [...s.redoStack, last],
-          shatterBursts: [...s.shatterBursts, ...bursts],
+        if (s.undoHistory.length > 0) {
+          const last = s.undoHistory[s.undoHistory.length - 1]
+          const nextHistory = s.undoHistory.slice(0, -1)
+          if (last.type === 'stamp') {
+            return {
+              textStamps: s.textStamps.filter((t) => t.id !== last.item.id),
+              undoHistory: nextHistory,
+              redoHistory: [...s.redoHistory, last],
+            }
+          }
+          const bursts = sampleBurstPoints([last.item], 160)
+          return {
+            strokes: s.strokes.filter((st) => st.id !== last.item.id),
+            redoStack: [...s.redoStack, last.item],
+            undoHistory: nextHistory,
+            redoHistory: [...s.redoHistory, last],
+            shatterBursts: [...s.shatterBursts, ...bursts],
+          }
         }
+        if (s.strokes.length > 0) {
+          const last = s.strokes[s.strokes.length - 1]
+          const bursts = sampleBurstPoints([last], 160)
+          return {
+            strokes: s.strokes.slice(0, -1),
+            redoStack: [...s.redoStack, last],
+            shatterBursts: [...s.shatterBursts, ...bursts],
+          }
+        }
+        return s
       }),
 
     redoStroke: () =>
       set((s) => {
+        if (s.redoHistory.length > 0) {
+          const top = s.redoHistory[s.redoHistory.length - 1]
+          const nextRedo = s.redoHistory.slice(0, -1)
+          if (top.type === 'stamp') {
+            return {
+              textStamps: [...s.textStamps, top.item],
+              undoHistory: [...s.undoHistory, top],
+              redoHistory: nextRedo,
+            }
+          }
+          return {
+            strokes: [...s.strokes, top.item],
+            redoStack: s.redoStack.filter((st) => st.id !== top.item.id),
+            undoHistory: [...s.undoHistory, top],
+            redoHistory: nextRedo,
+          }
+        }
         if (s.redoStack.length === 0) return s
         const top = s.redoStack[s.redoStack.length - 1]
         return {
@@ -366,7 +473,10 @@ export const useHandWallStore = create<HandWallState>()(
         const bursts = silent ? [] : sampleBurstPoints(s.strokes, 256)
         return {
           strokes: [],
+          textStamps: [],
           redoStack: [],
+          undoHistory: [],
+          redoHistory: [],
           shatterBursts: [...s.shatterBursts, ...bursts],
         }
       }),
@@ -389,7 +499,11 @@ export const useHandWallStore = create<HandWallState>()(
 
     setBrushSize: (v) => set({ brushSize: v }),
     setBloomIntensity: (v) => set({ bloomIntensity: v }),
-    resetCamera: () => set((s) => ({ cameraResetTrigger: s.cameraResetTrigger + 1, studioZoom: 1.0 })),
+    resetCamera: () =>
+      set((s) => ({
+        cameraResetTrigger: s.cameraResetTrigger + 1,
+        studioZoom: 1.0,
+      })),
 
     toggleHandRig: () => set((s) => ({ showHandRig: !s.showHandRig })),
     toggleCameraPiP: () => set((s) => ({ showCameraPiP: !s.showCameraPiP })),

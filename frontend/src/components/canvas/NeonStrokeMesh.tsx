@@ -1,8 +1,9 @@
 import { useRef, useMemo, useEffect } from 'react'
 import { useFrame } from '@react-three/fiber'
+import { Text } from '@react-three/drei'
 import * as THREE from 'three'
 import { liveRefs, useHandWallStore } from '@/store/useHandWallStore'
-import type { Stroke3D } from '@/types/handwall'
+import type { Stroke3D, StrokeKind, TextStamp } from '@/types/handwall'
 
 const MAX_ACTIVE_POINTS = 1024
 const MAX_TUBE_SEGMENTS = 256
@@ -103,9 +104,17 @@ function StrokeHalo({
 
 function CompletedStrokeMesh({ stroke }: { stroke: Stroke3D }) {
   const isAurora = stroke.color === 'aurora'
+  const strokeKind: StrokeKind = stroke.strokeKind ?? 'neon'
   const tubularSegments = Math.min(Math.max(12, stroke.points.length * 3), 384)
   const firstPt = stroke.points[0]
   const lastPt = stroke.points[stroke.points.length - 1]
+
+  const effectiveRadius =
+    strokeKind === 'color'
+      ? stroke.brushSize * 2.4
+      : strokeKind === 'sketch'
+        ? Math.max(0.008, stroke.brushSize * 0.72)
+        : stroke.brushSize
 
   const curve = useMemo(() => {
     if (stroke.points.length < 2) return null
@@ -116,7 +125,7 @@ function CompletedStrokeMesh({ stroke }: { stroke: Stroke3D }) {
   const geo = useMemo(() => {
     if (!curve) return new THREE.BufferGeometry()
     try {
-      const g = new THREE.TubeGeometry(curve, tubularSegments, stroke.brushSize, RADIAL_SEGMENTS, false)
+      const g = new THREE.TubeGeometry(curve, tubularSegments, effectiveRadius, RADIAL_SEGMENTS, false)
       if (isAurora) {
         applyAuroraVertexColors(g, tubularSegments)
       }
@@ -124,51 +133,61 @@ function CompletedStrokeMesh({ stroke }: { stroke: Stroke3D }) {
     } catch {
       return new THREE.BufferGeometry()
     }
-  }, [curve, tubularSegments, stroke.brushSize, isAurora])
+  }, [curve, tubularSegments, effectiveRadius, isAurora])
 
   const capGeo = useMemo(
-    () => new THREE.SphereGeometry(stroke.brushSize, 10, 10),
-    [stroke.brushSize]
+    () => new THREE.SphereGeometry(effectiveRadius, 10, 10),
+    [effectiveRadius]
   )
 
   const mat = useMemo(() => {
+    const isColorTool = strokeKind === 'color'
+    const isSketchTool = strokeKind === 'sketch'
     if (isAurora) {
       return new THREE.MeshBasicMaterial({
         vertexColors: true,
         toneMapped: false,
         transparent: true,
-        opacity: 0.98,
+        opacity: isColorTool ? 0.34 : isSketchTool ? 0.88 : 0.98,
+        depthWrite: !isColorTool,
       })
     }
     return new THREE.MeshStandardMaterial({
       color: stroke.color,
       emissive: stroke.color,
-      emissiveIntensity: 2.0,
+      emissiveIntensity: isColorTool ? 1.05 : isSketchTool ? 1.65 : 2.0,
       toneMapped: false,
       transparent: true,
-      opacity: 0.98,
+      opacity: isColorTool ? 0.34 : isSketchTool ? 0.88 : 0.98,
+      depthWrite: !isColorTool,
     })
-  }, [isAurora, stroke.color])
+  }, [isAurora, stroke.color, strokeKind])
 
   const startCapMat = useMemo(() => {
     const col = isAurora ? '#00F0FF' : stroke.color
     return new THREE.MeshStandardMaterial({
       color: col,
       emissive: col,
-      emissiveIntensity: 2.0,
+      emissiveIntensity: strokeKind === 'color' ? 1.0 : 2.0,
       toneMapped: false,
+      transparent: strokeKind === 'color',
+      opacity: strokeKind === 'color' ? 0.34 : 1.0,
+      depthWrite: strokeKind !== 'color',
     })
-  }, [isAurora, stroke.color])
+  }, [isAurora, stroke.color, strokeKind])
 
   const endCapMat = useMemo(() => {
     const col = isAurora ? '#FF2E93' : stroke.color
     return new THREE.MeshStandardMaterial({
       color: col,
       emissive: col,
-      emissiveIntensity: 2.0,
+      emissiveIntensity: strokeKind === 'color' ? 1.0 : 2.0,
       toneMapped: false,
+      transparent: strokeKind === 'color',
+      opacity: strokeKind === 'color' ? 0.34 : 1.0,
+      depthWrite: strokeKind !== 'color',
     })
-  }, [isAurora, stroke.color])
+  }, [isAurora, stroke.color, strokeKind])
 
   useEffect(() => {
     return () => {
@@ -190,7 +209,6 @@ function CompletedStrokeMesh({ stroke }: { stroke: Stroke3D }) {
   return (
     <group>
       <mesh geometry={geo} material={mat} />
-      {/* Round start & end caps for crisp dots and letter endings */}
       <mesh
         position={[firstPt.x, firstPt.y, firstPt.z]}
         geometry={capGeo}
@@ -201,21 +219,42 @@ function CompletedStrokeMesh({ stroke }: { stroke: Stroke3D }) {
         geometry={capGeo}
         material={endCapMat}
       />
-      <StrokeHalo
-        curve={curve}
-        tubularSegments={tubularSegments}
-        brushSize={stroke.brushSize}
-        color={stroke.color}
-      />
+      {strokeKind === 'neon' && (
+        <StrokeHalo
+          curve={curve}
+          tubularSegments={tubularSegments}
+          brushSize={effectiveRadius}
+          color={stroke.color}
+        />
+      )}
     </group>
+  )
+}
+
+function TextStamp3D({ stamp }: { stamp: TextStamp }) {
+  const resolved = stamp.color === 'aurora' ? '#00F0FF' : stamp.color
+  return (
+    <Text
+      position={[stamp.x, stamp.y, stamp.z + 0.03]}
+      fontSize={Math.max(0.2, Math.min(0.65, stamp.fontSize))}
+      color={resolved}
+      anchorX="center"
+      anchorY="middle"
+      textAlign="center"
+      material-toneMapped={false}
+    >
+      {stamp.text}
+    </Text>
   )
 }
 
 // Zero-GC, zero-re-render active stroke controller
 export function NeonStrokeMesh() {
   const strokes = useHandWallStore((s) => s.strokes)
+  const textStamps = useHandWallStore((s) => s.textStamps)
   const activeColor = useHandWallStore((s) => s.activeColor)
   const brushSize = useHandWallStore((s) => s.brushSize)
+  const toolMode = useHandWallStore((s) => s.toolMode)
   const pushStroke = useHandWallStore((s) => s.pushStroke)
 
   const activeMeshRef = useRef<THREE.Mesh>(null)
@@ -302,11 +341,14 @@ export function NeonStrokeMesh() {
     if (activePointsRef.current.length >= 2) {
       const pts = activePointsRef.current.map((v) => ({ x: v.x, y: v.y, z: v.z }))
       const adaptBrush = Math.max(0.01, Math.min(0.065, brushSize + zHint * 0.004))
+      const kind: StrokeKind =
+        toolMode === 'sketch' ? 'sketch' : toolMode === 'color' ? 'color' : 'neon'
       pushStroke({
         id: `stroke-${Date.now()}-${++strokeIdRef.current}`,
         color: activeColor,
         points: pts,
         brushSize: adaptBrush,
+        strokeKind: kind,
         createdAt: Date.now(),
       })
     }
@@ -336,7 +378,7 @@ export function NeonStrokeMesh() {
       return
     }
 
-    const isDrawing = liveRefs.isDrawing
+    const isDrawing = liveRefs.isDrawing && toolMode !== 'keyboard'
     const { x, y, z } = liveRefs.cursor3d
     tmpCur.set(x, y, z)
     const dist = tmpCur.distanceTo(lastCursorRef.current)
@@ -443,6 +485,9 @@ export function NeonStrokeMesh() {
     <group>
       {strokes.map((stroke) => (
         <CompletedStrokeMesh key={stroke.id} stroke={stroke} />
+      ))}
+      {textStamps.map((stamp) => (
+        <TextStamp3D key={stamp.id} stamp={stamp} />
       ))}
       <mesh
         ref={activeMeshRef}
