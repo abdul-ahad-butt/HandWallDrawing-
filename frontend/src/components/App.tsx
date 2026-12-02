@@ -1,0 +1,575 @@
+import { useRef, useCallback, useEffect, useState } from 'react'
+import { motion, AnimatePresence } from 'framer-motion'
+import { X, Hand } from 'lucide-react'
+import type { WebGLRenderer } from 'three'
+
+import { HandWallScene } from './canvas/HandWallScene'
+import { ARNeonCanvas } from './canvas/ARNeonCanvas'
+import { TopStatusBar } from './hud/TopStatusBar'
+import { FloatingDock } from './hud/FloatingDock'
+import { CameraPiP } from './hud/CameraPiP'
+import { GestureGuideDrawer } from './hud/GestureGuideDrawer'
+import { OnboardingToast } from './hud/OnboardingToast'
+import { HandCursorOverlay } from './hud/HandCursorOverlay'
+import { useHandWallStore, liveRefs } from '@/store/useHandWallStore'
+import { useHandTrackingWS } from '@/hooks/useHandTrackingWS'
+import { apiClient } from '@/lib/apiClient'
+import {
+  BrowserHandTracker,
+  type ARGestureFrameResult,
+} from '@/vision/browserHandTracker'
+import {
+  getRenderedVideoRect,
+  screenPxToNormalized,
+  toScreenPx,
+} from '@/vision/coordinateMapper'
+import { normalizedViewportToARWorld } from '@/utils/arProjection'
+import type { LandmarkPoint, Session, Stroke3D, TrackingEngine } from '@/types/handwall'
+
+declare global {
+  interface Window {
+    __HANDWALL_SIMULATE_HAND__?: (
+      landmarks: LandmarkPoint[] | null,
+      confidence?: number,
+      timestampMs?: number
+    ) => ARGestureFrameResult | null
+    __HANDWALL_GET_STATE__?: () => unknown
+  }
+}
+
+function StatusBanner() {
+  const trackingEngine = useHandWallStore((s) => s.trackingEngine)
+  const browserCamActive = useHandWallStore((s) => s.browserCamActive)
+  const browserCamError = useHandWallStore((s) => s.browserCamError)
+  const gestureState = useHandWallStore((s) => s.gestureState)
+  const wsConnected = useHandWallStore((s) => s.wsConnected)
+  const cameraActive = useHandWallStore((s) => s.cameraActive)
+  const browserRelayActive = useHandWallStore((s) => s.browserRelayActive)
+  const mouseMode = useHandWallStore((s) => s.mouseMode)
+  const toggleMouseMode = useHandWallStore((s) => s.toggleMouseMode)
+  const dismissed = useHandWallStore((s) => s.statusBannerDismissed)
+  const dismiss = useHandWallStore((s) => s.dismissStatusBanner)
+
+  if (dismissed) return null
+
+  if (trackingEngine === 'browser_gpu') {
+    if (browserCamActive && !mouseMode) {
+      // Strictly synced to debounced 4-state gestureState (NO_HAND only after >400ms total absence)
+      if (gestureState === 'NO_HAND') {
+        return (
+          <div className="fixed top-16 sm:top-20 inset-x-0 z-40 flex justify-center px-3 pointer-events-none">
+            <div
+              className="glass-panel px-3.5 py-1.5 flex items-center gap-2 text-[11px] sm:text-xs"
+              style={{
+                border: '1px solid rgba(0,240,255,0.28)',
+                background: 'rgba(10,16,28,0.68)',
+              }}
+            >
+              <Hand size={13} className="text-neon-cyan shrink-0" />
+              <span className="font-sans text-slate-200">
+                Show your hand to the camera to start writing
+              </span>
+            </div>
+          </div>
+        )
+      }
+      return null
+    }
+    if (browserCamActive && mouseMode) return null
+  } else if (wsConnected && (cameraActive || browserRelayActive)) {
+    return null
+  }
+
+  return (
+    <div className="fixed top-16 sm:top-20 inset-x-0 z-40 flex justify-center px-3 pointer-events-none">
+      <div
+        className="pointer-events-auto glass-panel px-3 sm:px-4 py-1.5 sm:py-2 flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs max-w-full"
+        style={{
+          border: '1px solid rgba(255,184,0,0.28)',
+          background: 'rgba(12,16,28,0.78)',
+        }}
+      >
+        <div className="w-2 h-2 rounded-full bg-solar-gold animate-pulse shrink-0" />
+        <span className="font-sans text-slate-200 truncate">
+          <span className="hidden sm:inline">
+            {trackingEngine === 'browser_gpu'
+              ? browserCamError
+                ? `Camera unavailable (${browserCamError}). `
+                : 'Starting camera or offline. '
+              : wsConnected
+                ? 'No webcam detected. '
+                : 'Tracking server offline. '}
+          </span>
+          {mouseMode ? (
+            <span className="text-neon-cyan font-medium">
+              Touch / Mouse 3D Air-Write active
+            </span>
+          ) : (
+            <button onClick={toggleMouseMode} className="text-solar-gold underline font-semibold">
+              Enable Mouse Mode
+            </button>
+          )}
+        </span>
+        <button
+          onClick={dismiss}
+          aria-label="Dismiss status banner"
+          className="p-0.5 text-muted-slate hover:text-primary-text shrink-0"
+        >
+          <X size={12} />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function ActionToast() {
+  const toastMessage = useHandWallStore((s) => s.toastMessage)
+  const showToast = useHandWallStore((s) => s.showToast)
+
+  useEffect(() => {
+    if (!toastMessage) return
+    const timer = setTimeout(() => showToast(''), 2400)
+    return () => clearTimeout(timer)
+  }, [toastMessage, showToast])
+
+  return (
+    <div className="fixed top-28 sm:top-32 inset-x-0 z-50 flex justify-center pointer-events-none">
+      <AnimatePresence>
+        {toastMessage && (
+          <motion.div
+            className="glass-panel-sm px-4 py-1.5 border border-neon-cyan/30"
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+          >
+            <span className="font-sans text-xs font-medium text-neon-cyan">{toastMessage}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}
+
+export function App() {
+  const glRef = useRef<WebGLRenderer | null>(null)
+  const arCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const trackerRef = useRef<BrowserHandTracker | null>(null)
+  const pythonCameraStartedRef = useRef(false)
+  const lastDiagSyncRef = useRef(0)
+  const lastColorSwitchToastRef = useRef(0)
+
+  const [browserStream, setBrowserStream] = useState<MediaStream | null>(null)
+
+  const viewMode = useHandWallStore((s) => s.viewMode)
+  const arInspectOrbit = useHandWallStore((s) => s.arInspectOrbit)
+  const arZoom = useHandWallStore((s) => s.arZoom)
+  const trackingEngine = useHandWallStore((s) => s.trackingEngine)
+  const cameraActive = useHandWallStore((s) => s.cameraActive)
+  const lowLightActive = useHandWallStore((s) => s.lowLightActive)
+  const minCutoff = useHandWallStore((s) => s.minCutoff)
+  const beta = useHandWallStore((s) => s.beta)
+  const strokes = useHandWallStore((s) => s.strokes)
+
+  const {
+    pushStroke,
+    clearStrokes,
+    setSessions,
+    setLoadedSession,
+    showToast,
+    setTrackingEngine,
+    setBrowserCamState,
+    setAutoMouseMode,
+    zoomIn,
+    zoomOut,
+    resetZoom,
+  } = useHandWallStore()
+
+  useHandTrackingWS()
+
+  // Keyboard zoom shortcuts: +, =, -, _, 0
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return
+      }
+      if (e.key === '=' || e.key === '+') {
+        e.preventDefault()
+        zoomIn()
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault()
+        zoomOut()
+      } else if (e.key === '0') {
+        e.preventDefault()
+        resetZoom()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [zoomIn, zoomOut, resetZoom])
+
+  const applyBrowserFrameResult = useCallback(
+    (
+      res: ARGestureFrameResult,
+      fps: number,
+      isLowLight: boolean,
+      delegate: 'GPU' | 'CPU'
+    ) => {
+      const store = useHandWallStore.getState()
+      const now = performance.now()
+      const prevGestureState = liveRefs.gestureState
+
+      liveRefs.fps = fps
+      liveRefs.cameraActive = true
+      liveRefs.fingerStates = res.fingerStates
+      liveRefs.pinchRatio = res.pinchRatio
+      liveRefs.gesture = res.gesture
+      liveRefs.gestureState = res.gestureState
+      liveRefs.holdProgress = res.holdProgress
+      liveRefs.handDetected = res.gestureState !== 'NO_HAND'
+      liveRefs.tipMirrored = res.tipMirrored
+      liveRefs.pinchCursorMirrored = res.pinchCursorMirrored
+      liveRefs.isDrawing = !store.mouseMode && res.gestureState === 'DRAWING_SINGLE_FINGER'
+
+      // Immediately commit active stroke if entering CURSOR_PINCH or hit jump-spike
+      if (
+        res.spikeRejected ||
+        (prevGestureState === 'DRAWING_SINGLE_FINGER' && res.gestureState === 'CURSOR_PINCH')
+      ) {
+        liveRefs.breakActiveStroke = true
+      }
+
+      if (videoRef.current && videoRef.current.videoWidth > 0) {
+        liveRefs.videoWidth = videoRef.current.videoWidth
+        liveRefs.videoHeight = videoRef.current.videoHeight
+      }
+
+      const vRect = getRenderedVideoRect(
+        videoRef.current,
+        store.arZoom,
+        window.innerWidth,
+        window.innerHeight
+      )
+      liveRefs.videoRect = vRect
+
+      if (res.tipMirrored) {
+        const pt = toScreenPx(res.tipMirrored.x, res.tipMirrored.y, vRect, {
+          viewportW: window.innerWidth,
+          viewportH: window.innerHeight,
+        })
+        const { nx, ny } = screenPxToNormalized(pt.x, pt.y, window.innerWidth, window.innerHeight)
+        liveRefs.cursorNorm = { sx: nx, sy: ny, z: res.tipMirrored.z }
+        // In AR inspect / initial 3D fallback update cursor3d cleanly (CameraRig overrides for 3D Studio plane)
+        liveRefs.cursor3d = normalizedViewportToARWorld(
+          nx,
+          ny,
+          res.tipMirrored.z,
+          window.innerWidth,
+          window.innerHeight
+        )
+      }
+
+      if (res.landmarksMirrored.length > 0) {
+        liveRefs.arMirroredLandmarks = res.landmarksMirrored
+        liveRefs.landmarks = res.landmarksMirrored
+      } else {
+        liveRefs.arMirroredLandmarks = []
+        liveRefs.landmarks = []
+      }
+
+      if (store.gpuDelegate !== delegate) {
+        store.setBrowserCamState(store.browserCamActive, store.browserCamError, delegate)
+      }
+      if (store.gestureState !== res.gestureState) {
+        store.setGestureState4(res.gestureState)
+      }
+      if (store.handLockState !== res.lockState) {
+        store.setHandLockState(res.lockState)
+      }
+      if (store.lowLightActive !== isLowLight) {
+        store.setLowLightActive(isLowLight)
+      }
+
+      if (!store.mouseMode) {
+        if (
+          res.gesture !== store.gesture ||
+          Math.abs(res.holdProgress - store.holdProgress) > 0.04
+        ) {
+          store.setGestureState(res.gesture, res.holdProgress)
+        }
+      }
+
+      if (store.showGestureGuide && now - lastDiagSyncRef.current > 150) {
+        lastDiagSyncRef.current = now
+        store.setDiagnostics(res.fingerStates, res.pinchRatio)
+      }
+    },
+    []
+  )
+
+  const handleSwitchTrackingEngine = useCallback(
+    (nextEngine: TrackingEngine) => {
+      if (nextEngine === trackingEngine) return
+      setTrackingEngine(nextEngine)
+    },
+    [trackingEngine, setTrackingEngine]
+  )
+
+  // Manage Browser GPU HandLandmarker <-> Python OpenCV Backend camera handoff cleanly
+  useEffect(() => {
+    let cancelled = false
+    if (!trackerRef.current) {
+      trackerRef.current = new BrowserHandTracker()
+    }
+    const tracker = trackerRef.current
+
+    const runEngine = async () => {
+      if (trackingEngine === 'browser_gpu') {
+        if (pythonCameraStartedRef.current) {
+          await apiClient.controlLocalCamera('stop')
+          pythonCameraStartedRef.current = false
+          await new Promise((r) => setTimeout(r, 120))
+        }
+        if (cancelled || !videoRef.current) return
+
+        await tracker.start(
+          videoRef.current,
+          () => {
+            const st = useHandWallStore.getState()
+            return {
+              viewMode: st.viewMode,
+              orbitEnabled: st.viewMode === 'studio' || st.arInspectOrbit,
+              fistClearEnabled: st.fistClearEnabled,
+              pinchThreshold: st.pinchThreshold,
+              lowLightBoostEnabled: st.lowLightBoost,
+            }
+          },
+          {
+            onFrameResult: (res, fps, lowLight, delegate) => {
+              if (!cancelled) applyBrowserFrameResult(res, fps, lowLight, delegate)
+            },
+            onCameraStreamReady: (stream) => {
+              if (cancelled) return
+              setBrowserStream(stream)
+              setBrowserCamState(true, null)
+              setAutoMouseMode(false)
+            },
+            onCameraError: (reason) => {
+              if (cancelled) return
+              setBrowserStream(null)
+              setBrowserCamState(false, reason)
+              setAutoMouseMode(true)
+            },
+            onFallbackToBackend: (reason) => {
+              if (cancelled) return
+              setBrowserCamState(false, reason)
+              setAutoMouseMode(true)
+              showToast('Browser tracker unavailable — Touch / Mouse fallback active')
+            },
+          }
+        )
+      } else {
+        tracker.stop()
+        setBrowserStream(null)
+        setBrowserCamState(false, null)
+        await new Promise((r) => setTimeout(r, 120))
+        if (cancelled) return
+        const ok = await apiClient.controlLocalCamera('start')
+        if (ok) {
+          pythonCameraStartedRef.current = true
+          setAutoMouseMode(false)
+          showToast('Switched to Python OpenCV Backend')
+        } else {
+          showToast('Python camera unavailable — Mouse fallback active')
+        }
+      }
+    }
+
+    void runEngine()
+
+    return () => {
+      cancelled = true
+      tracker.stop()
+    }
+  }, [
+    trackingEngine,
+    applyBrowserFrameResult,
+    setBrowserCamState,
+    setAutoMouseMode,
+    showToast,
+  ])
+
+  useEffect(() => {
+    return () => {
+      trackerRef.current?.dispose()
+      trackerRef.current = null
+    }
+  }, [])
+
+  // Keep One-Euro Filter calibration sliders synced live
+  useEffect(() => {
+    trackerRef.current?.processor.setFilterParams(minCutoff, beta)
+  }, [minCutoff, beta])
+
+  // Expose real-pipeline simulation & diagnostic hooks for debugging
+  useEffect(() => {
+    window.__HANDWALL_SIMULATE_HAND__ = (landmarks, confidence = 0.92, timestampMs) => {
+      if (!trackerRef.current) {
+        trackerRef.current = new BrowserHandTracker()
+      }
+      const proc = trackerRef.current.processor
+      const st = useHandWallStore.getState()
+      const ts = timestampMs ?? performance.now()
+      const res = landmarks
+        ? proc.processHand(
+            landmarks,
+            confidence,
+            ts,
+            {
+              viewMode: st.viewMode,
+              orbitEnabled: st.viewMode === 'studio' || st.arInspectOrbit,
+              fistClearEnabled: st.fistClearEnabled,
+              pinchThreshold: st.pinchThreshold,
+            },
+            true
+          )
+        : proc.processNoHand(ts)
+
+      applyBrowserFrameResult(res, 60, st.lowLightActive, st.gpuDelegate)
+      return res
+    }
+    window.__HANDWALL_GET_STATE__ = () => ({
+      ...useHandWallStore.getState(),
+      liveRefs: {
+        ...liveRefs,
+        landmarksCount: liveRefs.landmarks.length,
+        arMirroredCount: liveRefs.arMirroredLandmarks.length,
+      },
+    })
+    return () => {
+      delete window.__HANDWALL_SIMULATE_HAND__
+      delete window.__HANDWALL_GET_STATE__
+    }
+  }, [applyBrowserFrameResult])
+
+  const fetchSessions = useCallback(async () => {
+    const data = await apiClient.listSessions()
+    setSessions(data)
+  }, [setSessions])
+
+  useEffect(() => {
+    void fetchSessions()
+  }, [fetchSessions])
+
+  const handleSaveSession = useCallback(async () => {
+    if (strokes.length === 0) return
+    const name = `Artwork ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+    const { source } = await apiClient.createSession(name, strokes)
+    await fetchSessions()
+    showToast(source === 'api' ? `Saved "${name}"` : `Saved offline "${name}"`)
+  }, [strokes, fetchSessions, showToast])
+
+  const handleLoadSession = useCallback(
+    (session: Session) => {
+      clearStrokes(true)
+      const loaded: Stroke3D[] = session.strokes.map((s: any) => ({
+        id: s.id,
+        color: s.color,
+        points: s.points,
+        brushSize: s.brush_size ?? s.brushSize ?? 0.022,
+        createdAt: s.created_at ?? s.createdAt ?? Date.now(),
+      }))
+      loaded.forEach((stroke) => pushStroke(stroke))
+      setLoadedSession(session.id)
+      useHandWallStore.getState().toggleGestureGuide()
+      showToast(`Loaded "${session.name}"`)
+    },
+    [clearStrokes, pushStroke, setLoadedSession, showToast]
+  )
+
+  const handleRenameSession = useCallback(
+    async (id: string | number, name: string) => {
+      await apiClient.renameSession(id, name)
+      await fetchSessions()
+      showToast('Session renamed')
+    },
+    [fetchSessions, showToast]
+  )
+
+  const handleDeleteSession = useCallback(
+    async (id: string | number) => {
+      await apiClient.deleteSession(id)
+      await fetchSessions()
+      showToast('Session deleted')
+    },
+    [fetchSessions, showToast]
+  )
+
+  const showThreeScene = viewMode === 'studio' || arInspectOrbit
+
+  return (
+    <div
+      className={`fixed inset-0 overflow-hidden canvas-stage ${
+        viewMode === 'ar' ? 'bg-black' : 'bg-obsidian'
+      }`}
+    >
+      {/* Wide uncropped object-contain camera video layer scaled by arZoom */}
+      {trackingEngine === 'browser_gpu' && (
+        <video
+          ref={videoRef}
+          playsInline
+          muted
+          autoPlay
+          aria-label="Live AR camera feed"
+          className={`fixed inset-0 w-full h-full object-contain z-0 pointer-events-none transition-[opacity,transform] duration-150 ease-out ${
+            viewMode === 'ar' ? 'opacity-100' : 'opacity-0'
+          }`}
+          style={{
+            transform: `scale(${arZoom}) scaleX(-1)`,
+            filter: lowLightActive ? 'brightness(1.22) contrast(1.1)' : undefined,
+          }}
+        />
+      )}
+
+      {/* Optional Python OpenCV full-screen AR feed */}
+      {viewMode === 'ar' && trackingEngine === 'python_backend' && cameraActive && (
+        <img
+          src="/api/video/feed"
+          alt="Live Python AR camera feed"
+          className="fixed inset-0 w-full h-full object-contain z-0 pointer-events-none transition-transform duration-150 ease-out"
+          style={{ transform: `scale(${arZoom})` }}
+        />
+      )}
+
+      {/* Zero-contention 60 FPS 2D Neon Canvas in AR Space; WebGL Three.js mounts only in 3D Studio / Inspect */}
+      {showThreeScene ? (
+        <HandWallScene glRef={glRef} />
+      ) : (
+        <ARNeonCanvas arCanvasRef={arCanvasRef} videoRef={videoRef} />
+      )}
+
+      <TopStatusBar />
+      <StatusBanner />
+      <ActionToast />
+      <FloatingDock
+        glRef={glRef}
+        arCanvasRef={arCanvasRef}
+        videoRef={videoRef}
+        onSaveSession={handleSaveSession}
+      />
+      <CameraPiP browserStream={browserStream} />
+      <GestureGuideDrawer
+        onLoadSession={handleLoadSession}
+        onRenameSession={handleRenameSession}
+        onDeleteSession={handleDeleteSession}
+        onSwitchTrackingEngine={handleSwitchTrackingEngine}
+      />
+      <OnboardingToast />
+      <HandCursorOverlay />
+    </div>
+  )
+}

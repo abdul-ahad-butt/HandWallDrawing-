@@ -1,0 +1,253 @@
+import { useEffect, useRef } from 'react'
+import { liveRefs, useHandWallStore } from '@/store/useHandWallStore'
+import { toScreenPx } from '@/vision/coordinateMapper'
+
+const DWELL_MS = 450
+const CLICK_COOLDOWN_MS = 650
+const HIT_PAD_PX = 10
+const RING_RADIUS = 18
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
+
+const INTERACTIVE_SELECTOR =
+  'button:not(:disabled), [role="button"]:not([aria-disabled="true"]), input[type="range"], [data-hand-clickable="true"]'
+
+function findTargetAtPoint(x: number, y: number): HTMLElement | null {
+  const probeOffsets: ReadonlyArray<[number, number]> = [
+    [0, 0],
+    [HIT_PAD_PX, 0],
+    [-HIT_PAD_PX, 0],
+    [0, HIT_PAD_PX],
+    [0, -HIT_PAD_PX],
+    [7, 7],
+    [-7, 7],
+    [7, -7],
+    [-7, -7],
+  ]
+
+  for (const [dx, dy] of probeOffsets) {
+    const els = document.elementsFromPoint(x + dx, y + dy)
+    for (const raw of els) {
+      if (!(raw instanceof HTMLElement)) continue
+      const candidate = raw.closest(INTERACTIVE_SELECTOR)
+      if (candidate instanceof HTMLElement) {
+        if ((candidate as HTMLButtonElement).disabled) continue
+        return candidate
+      }
+    }
+  }
+  return null
+}
+
+function scrubRangeSlider(slider: HTMLInputElement, clientX: number) {
+  const rect = slider.getBoundingClientRect()
+  if (rect.width <= 0) return
+
+  const min = parseFloat(slider.min || '0')
+  const max = parseFloat(slider.max || '100')
+  const step = parseFloat(slider.step || '0.01')
+  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
+  let nextVal = min + ratio * (max - min)
+  if (step > 0) {
+    nextVal = Math.round((nextVal - min) / step) * step + min
+  }
+  nextVal = Math.max(min, Math.min(max, Number(nextVal.toFixed(5))))
+
+  if (Math.abs(parseFloat(slider.value) - nextVal) < 1e-6) return
+
+  const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+  if (nativeSetter) {
+    nativeSetter.call(slider, String(nextVal))
+  } else {
+    slider.value = String(nextVal)
+  }
+  slider.dispatchEvent(new Event('input', { bubbles: true }))
+  slider.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+export function HandCursorOverlay() {
+  const cursorRef = useRef<HTMLDivElement | null>(null)
+  const ringCircleRef = useRef<SVGCircleElement | null>(null)
+  const rippleRef = useRef<HTMLDivElement | null>(null)
+  const labelRef = useRef<HTMLSpanElement | null>(null)
+
+  useEffect(() => {
+    let rafId = 0
+    let hoveredEl: HTMLElement | null = null
+    let dwellTarget: HTMLElement | null = null
+    let dwellStartMs: number | null = null
+    let cooldownUntilMs = 0
+    let rippleUntilMs = 0
+
+    const clearHover = () => {
+      if (hoveredEl) {
+        hoveredEl.removeAttribute('data-hand-hover')
+        hoveredEl = null
+      }
+      dwellTarget = null
+      dwellStartMs = null
+    }
+
+    const tick = (nowMs: number) => {
+      rafId = requestAnimationFrame(tick)
+      const st = useHandWallStore.getState()
+      const cursorNode = cursorRef.current
+      if (!cursorNode) return
+
+      const pinchActive =
+        !st.mouseMode &&
+        liveRefs.gestureState === 'CURSOR_PINCH' &&
+        liveRefs.pinchCursorMirrored !== null
+
+      if (!pinchActive || !liveRefs.pinchCursorMirrored) {
+        cursorNode.style.opacity = '0'
+        clearHover()
+        if (ringCircleRef.current) {
+          ringCircleRef.current.style.strokeDashoffset = String(RING_CIRCUMFERENCE)
+        }
+        return
+      }
+
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const { x, y } = toScreenPx(
+        liveRefs.pinchCursorMirrored.x,
+        liveRefs.pinchCursorMirrored.y,
+        liveRefs.videoRect,
+        { expandEdgeForCursor: true, viewportW: vw, viewportH: vh }
+      )
+
+      cursorNode.style.opacity = '1'
+      cursorNode.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`
+
+      const hit = findTargetAtPoint(x, y)
+      if (hit !== hoveredEl) {
+        if (hoveredEl) hoveredEl.removeAttribute('data-hand-hover')
+        hoveredEl = hit
+        if (hoveredEl) hoveredEl.setAttribute('data-hand-hover', 'true')
+        dwellTarget = hit
+        dwellStartMs = hit ? nowMs : null
+      }
+
+      let progress = 0
+      const isSlider = hit instanceof HTMLInputElement && hit.type === 'range'
+
+      if (hit && isSlider) {
+        scrubRangeSlider(hit, x)
+        dwellStartMs = null
+        if (labelRef.current) labelRef.current.textContent = 'SLIDE'
+      } else if (hit && nowMs >= cooldownUntilMs) {
+        if (dwellTarget !== hit || dwellStartMs === null) {
+          dwellTarget = hit
+          dwellStartMs = nowMs
+        }
+        progress = Math.min(1, Math.max(0, (nowMs - dwellStartMs) / DWELL_MS))
+        if (labelRef.current) labelRef.current.textContent = 'HOLD'
+
+        if (progress >= 1) {
+          hit.click()
+          cooldownUntilMs = nowMs + CLICK_COOLDOWN_MS
+          rippleUntilMs = nowMs + 320
+          dwellStartMs = null
+          progress = 0
+        }
+      } else {
+        if (labelRef.current) labelRef.current.textContent = ''
+      }
+
+      if (ringCircleRef.current) {
+        ringCircleRef.current.style.strokeDashoffset = String(
+          RING_CIRCUMFERENCE * (1 - progress)
+        )
+      }
+
+      if (rippleRef.current) {
+        if (nowMs < rippleUntilMs) {
+          const t = 1 - (rippleUntilMs - nowMs) / 320
+          rippleRef.current.style.opacity = String(Math.max(0, 1 - t))
+          rippleRef.current.style.transform = `translate(-50%, -50%) scale(${(1 + t * 1.1).toFixed(2)})`
+        } else {
+          rippleRef.current.style.opacity = '0'
+        }
+      }
+    }
+
+    rafId = requestAnimationFrame(tick)
+    return () => {
+      cancelAnimationFrame(rafId)
+      clearHover()
+    }
+  }, [])
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] pointer-events-none overflow-hidden"
+      aria-hidden="true"
+    >
+      <div
+        ref={cursorRef}
+        className="fixed top-0 left-0 pointer-events-none"
+        style={{
+          opacity: 0,
+          transition: 'opacity 100ms ease',
+          willChange: 'transform',
+        }}
+      >
+        {/* Confirmation ripple on click */}
+        <div
+          ref={rippleRef}
+          className="absolute top-0 left-0 w-11 h-11 rounded-full border-2 border-neon-cyan"
+          style={{
+            opacity: 0,
+            transform: 'translate(-50%, -50%) scale(1)',
+            boxShadow: '0 0 16px rgba(0, 240, 255, 0.8)',
+          }}
+        />
+
+        {/* Dwell progress ring */}
+        <svg
+          width="46"
+          height="46"
+          viewBox="0 0 46 46"
+          className="-translate-x-1/2 -translate-y-1/2 overflow-visible"
+        >
+          <circle
+            cx="23"
+            cy="23"
+            r={RING_RADIUS}
+            fill="rgba(5, 7, 14, 0.35)"
+            stroke="rgba(255, 184, 0, 0.35)"
+            strokeWidth="2.5"
+          />
+          <circle
+            ref={ringCircleRef}
+            cx="23"
+            cy="23"
+            r={RING_RADIUS}
+            fill="none"
+            stroke="#00F0FF"
+            strokeWidth="3.5"
+            strokeLinecap="round"
+            strokeDasharray={RING_CIRCUMFERENCE}
+            strokeDashoffset={RING_CIRCUMFERENCE}
+            transform="rotate(-90 23 23)"
+            style={{ filter: 'drop-shadow(0 0 6px #00F0FF)' }}
+          />
+          <circle
+            cx="23"
+            cy="23"
+            r="5"
+            fill="#FFB800"
+            stroke="#FFFFFF"
+            strokeWidth="1.5"
+            style={{ filter: 'drop-shadow(0 0 8px #FFB800)' }}
+          />
+        </svg>
+
+        <span
+          ref={labelRef}
+          className="block -translate-x-1/2 mt-0.5 text-center font-mono text-[9px] font-bold tracking-wider text-neon-cyan drop-shadow"
+        />
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,410 @@
+import { create } from 'zustand'
+import { subscribeWithSelector } from 'zustand/middleware'
+import type {
+  Stroke3D,
+  StrokePoint,
+  Session,
+  GestureType,
+  TrackingPacket,
+  SmoothingPreset,
+  ViewMode,
+  TrackingEngine,
+  HandLockState,
+  HandGestureState,
+  LandmarkPoint,
+  VideoDisplayRect,
+} from '@/types/handwall'
+import {
+  DEFAULT_BLOOM_INTENSITY,
+  DEFAULT_BRUSH_SIZE,
+  NEON_PALETTE,
+} from '@/types/handwall'
+import {
+  mapVideoToViewportNormalized,
+  normalizedViewportToARWorld,
+} from '@/utils/arProjection'
+
+// --- High-frequency mutable refs (never trigger React re-renders) ---
+export const liveRefs = {
+  cursor3d: { x: 0, y: 0, z: 0 },
+  cursorNorm: { sx: 0.5, sy: 0.5, z: 0 },
+  gestureState: 'NO_HAND' as HandGestureState,
+  tipMirrored: null as LandmarkPoint | null,
+  pinchCursorMirrored: null as LandmarkPoint | null,
+  videoRect: { left: 0, top: 0, width: 1280, height: 720 } as VideoDisplayRect,
+  orbitDelta: { dx: 0, dy: 0 },
+  zoomDelta: 0,
+  landmarks: [] as LandmarkPoint[],
+  arMirroredLandmarks: [] as LandmarkPoint[],
+  gesture: 'IDLE' as GestureType,
+  holdProgress: 0,
+  handDetected: false,
+  triggerEvent: null as string | null,
+  isDrawing: false,
+  cancelActiveStroke: false,
+  breakActiveStroke: false,
+  mouseActive: false,
+  fps: 0,
+  latency: 0,
+  cameraActive: false,
+  fingerStates: [false, false, false, false, false] as boolean[],
+  pinchRatio: 1.0,
+  videoWidth: 960,
+  videoHeight: 540,
+}
+
+export function applyTrackingPacket(packet: TrackingPacket) {
+  const state = useHandWallStore.getState()
+  if (state.viewMode === 'ar' && packet.landmarks.length >= 21) {
+    const tip = packet.landmarks[8]
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 720
+    const { sx, sy } = mapVideoToViewportNormalized(
+      tip.x,
+      tip.y,
+      vw,
+      vh,
+      liveRefs.videoWidth,
+      liveRefs.videoHeight
+    )
+    liveRefs.cursorNorm = { sx, sy, z: tip.z }
+    liveRefs.cursor3d = normalizedViewportToARWorld(sx, sy, tip.z, vw, vh)
+    liveRefs.arMirroredLandmarks = packet.landmarks
+  } else {
+    liveRefs.cursor3d = packet.cursor_3d
+  }
+
+  liveRefs.orbitDelta = {
+    dx: liveRefs.orbitDelta.dx + (packet.orbit_delta?.dx ?? 0),
+    dy: liveRefs.orbitDelta.dy + (packet.orbit_delta?.dy ?? 0),
+  }
+  liveRefs.zoomDelta += packet.zoom_delta ?? 0
+  liveRefs.landmarks = packet.landmarks
+  liveRefs.gesture = packet.gesture
+  liveRefs.holdProgress = packet.hold_progress
+  liveRefs.handDetected = packet.hand_detected
+  liveRefs.triggerEvent = packet.trigger_event
+  liveRefs.isDrawing = packet.gesture === 'DRAW_3D'
+  liveRefs.fps = packet.fps
+  liveRefs.cameraActive = packet.camera_active
+  if (packet.finger_states) liveRefs.fingerStates = packet.finger_states
+  if (typeof packet.pinch_ratio === 'number') liveRefs.pinchRatio = packet.pinch_ratio
+}
+
+export interface ShatterBurstItem {
+  id: string
+  points: StrokePoint[]
+  color: string
+}
+
+export type DrawerTab = 'gestures' | 'calibration' | 'sessions'
+
+interface HandWallState {
+  // Modes & Engine
+  viewMode: ViewMode
+  trackingEngine: TrackingEngine
+  arInspectOrbit: boolean
+  fistClearEnabled: boolean
+  handLockState: HandLockState
+  gestureState: HandGestureState
+  arZoom: number
+  studioZoom: number
+  gpuDelegate: 'GPU' | 'CPU'
+  lowLightActive: boolean
+  browserCamActive: boolean
+  browserCamError: string | null
+
+  // Connection (Python backend WS)
+  wsConnected: boolean
+  wsLatency: number
+  wsFps: number
+  cameraActive: boolean
+  browserRelayActive: boolean
+
+  // Drawing
+  strokes: Stroke3D[]
+  redoStack: Stroke3D[]
+  shatterBursts: ShatterBurstItem[]
+  activeColor: string
+  colorIndex: number
+  brushSize: number
+  bloomIntensity: number
+
+  // GPU Adaptive Performance
+  lowPerfMode: boolean
+  cameraResetTrigger: number
+
+  // Gesture & Calibration diagnostics
+  gesture: GestureType
+  holdProgress: number
+  fingerStates: boolean[]
+  pinchRatio: number
+  smoothingPreset: SmoothingPreset
+  minCutoff: number
+  beta: number
+  pinchThreshold: number
+  lowLightBoost: boolean
+
+  // UI state
+  showHandRig: boolean
+  showCameraPiP: boolean
+  showGestureGuide: boolean
+  drawerTab: DrawerTab
+  mouseMode: boolean
+  manualModeOverride: boolean
+  statusBannerDismissed: boolean
+  onboardingDismissed: boolean
+  toastMessage: string | null
+
+  // Sessions
+  sessions: Session[]
+  loadedSessionId: string | number | null
+
+  // Actions
+  setViewMode: (mode: ViewMode) => void
+  setTrackingEngine: (engine: TrackingEngine) => void
+  toggleArInspectOrbit: () => void
+  setFistClearEnabled: (v: boolean) => void
+  setHandLockState: (state: HandLockState) => void
+  setGestureState4: (state: HandGestureState) => void
+  setArZoom: (zoom: number) => void
+  setStudioZoom: (zoom: number) => void
+  zoomIn: () => void
+  zoomOut: () => void
+  resetZoom: () => void
+  setBrowserCamState: (active: boolean, error?: string | null, delegate?: 'GPU' | 'CPU') => void
+  setLowLightActive: (v: boolean) => void
+  setWsConnected: (v: boolean) => void
+  setWsTelemetry: (latency: number, fps: number, camera: boolean) => void
+  setBrowserRelayActive: (v: boolean) => void
+  setGestureState: (gesture: GestureType, hold: number) => void
+  setDiagnostics: (fingerStates: boolean[], pinchRatio: number) => void
+  setLowPerfMode: (v: boolean) => void
+  setCalibration: (partial: {
+    smoothingPreset?: SmoothingPreset
+    minCutoff?: number
+    beta?: number
+    pinchThreshold?: number
+    lowLightBoost?: boolean
+  }) => void
+  pushStroke: (stroke: Stroke3D) => void
+  undoStroke: () => void
+  redoStroke: () => void
+  clearStrokes: (silent?: boolean) => void
+  removeShatterBurst: (id: string) => void
+  setColor: (color: string) => void
+  cycleColor: () => void
+  setBrushSize: (v: number) => void
+  setBloomIntensity: (v: number) => void
+  resetCamera: () => void
+  toggleHandRig: () => void
+  toggleCameraPiP: () => void
+  setCameraPiP: (v: boolean) => void
+  toggleGestureGuide: () => void
+  setDrawerTab: (tab: DrawerTab) => void
+  toggleMouseMode: () => void
+  setAutoMouseMode: (v: boolean) => void
+  dismissStatusBanner: () => void
+  dismissOnboarding: () => void
+  showToast: (msg: string) => void
+  setSessions: (sessions: Session[]) => void
+  setLoadedSession: (id: string | number | null) => void
+}
+
+let burstSeq = 0
+
+function sampleBurstPoints(strokes: Stroke3D[], maxTotal = 256): ShatterBurstItem[] {
+  if (strokes.length === 0) return []
+  const perStroke = Math.max(12, Math.floor(maxTotal / strokes.length))
+  return strokes.slice(-12).map((s) => {
+    const step = Math.max(1, Math.floor(s.points.length / perStroke))
+    const sampled = s.points.filter((_, idx) => idx % step === 0)
+    return {
+      id: `burst-${Date.now()}-${++burstSeq}`,
+      points: sampled.length > 0 ? sampled : s.points,
+      color: s.color,
+    }
+  })
+}
+
+const isMobileViewport = () =>
+  typeof window !== 'undefined' && window.innerWidth < 768
+
+export const useHandWallStore = create<HandWallState>()(
+  subscribeWithSelector((set) => ({
+    // AR Space is the default primary mode
+    viewMode: 'ar',
+    trackingEngine: 'browser_gpu',
+    arInspectOrbit: false,
+    fistClearEnabled: false,
+    handLockState: 'WAITING_FOR_HAND',
+    gestureState: 'NO_HAND',
+    arZoom: 0.85,
+    studioZoom: 1.0,
+    gpuDelegate: 'GPU',
+    lowLightActive: false,
+    browserCamActive: false,
+    browserCamError: null,
+
+    // Connection
+    wsConnected: false,
+    wsLatency: 0,
+    wsFps: 0,
+    cameraActive: false,
+    browserRelayActive: false,
+
+    // Drawing (crisp neon pen defaults)
+    strokes: [],
+    redoStack: [],
+    shatterBursts: [],
+    activeColor: NEON_PALETTE[0],
+    colorIndex: 0,
+    brushSize: DEFAULT_BRUSH_SIZE,
+    bloomIntensity: DEFAULT_BLOOM_INTENSITY,
+
+    // GPU Performance
+    lowPerfMode: false,
+    cameraResetTrigger: 0,
+
+    // Gesture & Calibration
+    gesture: 'IDLE',
+    holdProgress: 0,
+    fingerStates: [false, false, false, false, false],
+    pinchRatio: 1.0,
+    smoothingPreset: 'balanced',
+    minCutoff: 1.6,
+    beta: 0.05,
+    pinchThreshold: 0.36,
+    lowLightBoost: true,
+
+    // UI
+    showHandRig: true,
+    showCameraPiP: !isMobileViewport(),
+    showGestureGuide: false,
+    drawerTab: 'gestures',
+    mouseMode: true,
+    manualModeOverride: false,
+    statusBannerDismissed: false,
+    onboardingDismissed: false,
+    toastMessage: null,
+
+    // Sessions
+    sessions: [],
+    loadedSessionId: null,
+
+    // Actions
+    setViewMode: (viewMode) => set({ viewMode }),
+    setTrackingEngine: (trackingEngine) => set({ trackingEngine }),
+    toggleArInspectOrbit: () => set((s) => ({ arInspectOrbit: !s.arInspectOrbit })),
+    setFistClearEnabled: (fistClearEnabled) => set({ fistClearEnabled }),
+    setHandLockState: (handLockState) => set({ handLockState }),
+    setGestureState4: (gestureState) => set({ gestureState }),
+    setArZoom: (v) => set({ arZoom: Math.max(0.6, Math.min(2.2, Number(v.toFixed(2)))) }),
+    setStudioZoom: (v) => set({ studioZoom: Math.max(0.4, Math.min(2.5, Number(v.toFixed(2)))) }),
+    zoomIn: () =>
+      set((s) =>
+        s.viewMode === 'ar' && !s.arInspectOrbit
+          ? { arZoom: Math.min(2.2, Number((s.arZoom + 0.15).toFixed(2))) }
+          : { studioZoom: Math.min(2.5, Number((s.studioZoom + 0.2).toFixed(2))) }
+      ),
+    zoomOut: () =>
+      set((s) =>
+        s.viewMode === 'ar' && !s.arInspectOrbit
+          ? { arZoom: Math.max(0.6, Number((s.arZoom - 0.15).toFixed(2))) }
+          : { studioZoom: Math.max(0.4, Number((s.studioZoom - 0.2).toFixed(2))) }
+      ),
+    resetZoom: () =>
+      set((s) =>
+        s.viewMode === 'ar' && !s.arInspectOrbit
+          ? { arZoom: 0.85 }
+          : { studioZoom: 1.0 }
+      ),
+    setBrowserCamState: (active, error = null, delegate) =>
+      set((s) => ({
+        browserCamActive: active,
+        browserCamError: error,
+        gpuDelegate: delegate ?? s.gpuDelegate,
+      })),
+    setLowLightActive: (lowLightActive) => set({ lowLightActive }),
+
+    setWsConnected: (v) => set({ wsConnected: v }),
+    setWsTelemetry: (latency, fps, camera) =>
+      set({ wsLatency: latency, wsFps: fps, cameraActive: camera }),
+    setBrowserRelayActive: (v) => set({ browserRelayActive: v }),
+    setGestureState: (gesture, hold) => set({ gesture, holdProgress: hold }),
+    setDiagnostics: (fingerStates, pinchRatio) => set({ fingerStates, pinchRatio }),
+    setLowPerfMode: (v) => set({ lowPerfMode: v }),
+    setCalibration: (partial) => set((s) => ({ ...s, ...partial })),
+
+    pushStroke: (stroke) =>
+      set((s) => ({ strokes: [...s.strokes, stroke], redoStack: [] })),
+
+    undoStroke: () =>
+      set((s) => {
+        if (s.strokes.length === 0) return s
+        const last = s.strokes[s.strokes.length - 1]
+        const bursts = sampleBurstPoints([last], 160)
+        return {
+          strokes: s.strokes.slice(0, -1),
+          redoStack: [...s.redoStack, last],
+          shatterBursts: [...s.shatterBursts, ...bursts],
+        }
+      }),
+
+    redoStroke: () =>
+      set((s) => {
+        if (s.redoStack.length === 0) return s
+        const top = s.redoStack[s.redoStack.length - 1]
+        return {
+          strokes: [...s.strokes, top],
+          redoStack: s.redoStack.slice(0, -1),
+        }
+      }),
+
+    clearStrokes: (silent = false) =>
+      set((s) => {
+        const bursts = silent ? [] : sampleBurstPoints(s.strokes, 256)
+        return {
+          strokes: [],
+          redoStack: [],
+          shatterBursts: [...s.shatterBursts, ...bursts],
+        }
+      }),
+
+    removeShatterBurst: (id) =>
+      set((s) => ({
+        shatterBursts: s.shatterBursts.filter((b) => b.id !== id),
+      })),
+
+    setColor: (color) => {
+      const idx = NEON_PALETTE.indexOf(color)
+      set({ activeColor: color, colorIndex: idx >= 0 ? idx : 0 })
+    },
+
+    cycleColor: () =>
+      set((s) => {
+        const nextIdx = (s.colorIndex + 1) % NEON_PALETTE.length
+        return { colorIndex: nextIdx, activeColor: NEON_PALETTE[nextIdx] }
+      }),
+
+    setBrushSize: (v) => set({ brushSize: v }),
+    setBloomIntensity: (v) => set({ bloomIntensity: v }),
+    resetCamera: () => set((s) => ({ cameraResetTrigger: s.cameraResetTrigger + 1, studioZoom: 1.0 })),
+
+    toggleHandRig: () => set((s) => ({ showHandRig: !s.showHandRig })),
+    toggleCameraPiP: () => set((s) => ({ showCameraPiP: !s.showCameraPiP })),
+    setCameraPiP: (v) => set({ showCameraPiP: v }),
+    toggleGestureGuide: () => set((s) => ({ showGestureGuide: !s.showGestureGuide })),
+    setDrawerTab: (tab) => set({ drawerTab: tab }),
+    toggleMouseMode: () =>
+      set((s) => ({ mouseMode: !s.mouseMode, manualModeOverride: true })),
+    setAutoMouseMode: (v) =>
+      set((s) => (s.manualModeOverride ? s : { mouseMode: v })),
+    dismissStatusBanner: () => set({ statusBannerDismissed: true }),
+    dismissOnboarding: () => set({ onboardingDismissed: true }),
+    showToast: (msg) => set({ toastMessage: msg }),
+
+    setSessions: (sessions) => set({ sessions }),
+    setLoadedSession: (id) => set({ loadedSessionId: id }),
+  }))
+)

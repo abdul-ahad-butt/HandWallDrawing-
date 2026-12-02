@@ -1,0 +1,13 @@
+name = "handwall-api"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+
+# Create your D1 database first:
+#   npx wrangler d1 create handwall-db
+# Then replace <YOUR_D1_DATABASE_ID> below with the returned database_id,
+# and initialize the schema:
+#   npx wrangler d1 execute handwall-db --remote --file=./schema.sql
+[[d1_databases]]
+binding = "DB"
+database_name = "handwall-db"
+database_id = "<YOUR_D1_DATABASE_ID>"

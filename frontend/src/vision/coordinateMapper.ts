@@ -1,0 +1,167 @@
+import * as THREE from 'three'
+import type { LandmarkPoint, VideoDisplayRect } from '@/types/handwall'
+
+const _rightAxis = new THREE.Vector3()
+const _upAxis = new THREE.Vector3()
+const _forwardAxis = new THREE.Vector3()
+
+/**
+ * Compute exact unclipped object-contain video rectangle inside viewport,
+ * accounting for arZoom scaling and letterboxing / pillarboxing.
+ */
+export function getRenderedVideoRect(
+  videoEl: HTMLVideoElement | null,
+  arZoom = 0.85,
+  viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280,
+  viewportH = typeof window !== 'undefined' ? window.innerHeight : 720
+): VideoDisplayRect {
+  const safeW = Math.max(1, viewportW)
+  const safeH = Math.max(1, viewportH)
+
+  if (videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+    const elRect = videoEl.getBoundingClientRect()
+    const boxW = elRect.width > 0 ? elRect.width : safeW * arZoom
+    const boxH = elRect.height > 0 ? elRect.height : safeH * arZoom
+    const boxLeft = elRect.width > 0 ? elRect.left : (safeW - boxW) * 0.5
+    const boxTop = elRect.height > 0 ? elRect.top : (safeH - boxH) * 0.5
+
+    const videoAspect = videoEl.videoWidth / videoEl.videoHeight
+    const boxAspect = boxW / Math.max(1, boxH)
+
+    if (videoAspect > boxAspect) {
+      const renderedH = boxW / videoAspect
+      return {
+        left: boxLeft,
+        top: boxTop + (boxH - renderedH) * 0.5,
+        width: boxW,
+        height: renderedH,
+      }
+    }
+    const renderedW = boxH * videoAspect
+    return {
+      left: boxLeft + (boxW - renderedW) * 0.5,
+      top: boxTop,
+      width: renderedW,
+      height: boxH,
+    }
+  }
+
+  // Fallback centered 16:9 rect scaled by arZoom when camera is inactive
+  const w = safeW * arZoom
+  const h = safeH * arZoom
+  return {
+    left: (safeW - w) * 0.5,
+    top: (safeH - h) * 0.5,
+    width: w,
+    height: h,
+  }
+}
+
+export function rawToMirrored(lm: LandmarkPoint): { mx: number; y: number; z: number } {
+  return { mx: 1.0 - lm.x, y: lm.y, z: lm.z }
+}
+
+/**
+ * Map mirrored normalized coordinates [0..1] to exact screen pixel coordinates.
+ * When expandEdgeForCursor is enabled (CURSOR_PINCH), gently remaps [0.06..0.94] -> [0..1]
+ * across the full viewport so the user can effortlessly reach the top bar and bottom dock.
+ */
+export function toScreenPx(
+  mx: number,
+  y: number,
+  videoRect: VideoDisplayRect,
+  options?: {
+    expandEdgeForCursor?: boolean
+    viewportW?: number
+    viewportH?: number
+  }
+): { x: number; y: number } {
+  const vw = Math.max(1, options?.viewportW ?? (typeof window !== 'undefined' ? window.innerWidth : 1280))
+  const vh = Math.max(1, options?.viewportH ?? (typeof window !== 'undefined' ? window.innerHeight : 720))
+
+  if (options?.expandEdgeForCursor) {
+    const margin = 0.06
+    const span = 1.0 - margin * 2
+    const rx = Math.max(0, Math.min(1, (mx - margin) / span))
+    const ry = Math.max(0, Math.min(1, (y - margin) / span))
+    return {
+      x: Math.max(4, Math.min(vw - 4, rx * vw)),
+      y: Math.max(4, Math.min(vh - 4, ry * vh)),
+    }
+  }
+
+  return {
+    x: videoRect.left + mx * videoRect.width,
+    y: videoRect.top + y * videoRect.height,
+  }
+}
+
+export function screenPxToNormalized(
+  px: number,
+  py: number,
+  viewportW: number,
+  viewportH: number
+): { nx: number; ny: number } {
+  return {
+    nx: px / Math.max(1, viewportW),
+    ny: py / Math.max(1, viewportH),
+  }
+}
+
+/**
+ * Convert Studio zoom factor [0.40..2.50] (default 1.0) <-> Three.js camera distance [2.5..16.0] (default 6.5).
+ */
+export function studioZoomToDistance(studioZoom: number): number {
+  const z = Math.max(0.4, Math.min(2.5, studioZoom))
+  if (z <= 1.0) {
+    return 16.0 - ((z - 0.4) / 0.6) * (16.0 - 6.5)
+  }
+  return 6.5 - ((z - 1.0) / 1.5) * (6.5 - 2.5)
+}
+
+export function distanceToStudioZoom(dist: number): number {
+  const d = Math.max(2.5, Math.min(16.0, dist))
+  if (d >= 6.5) {
+    return 0.4 + ((16.0 - d) / (16.0 - 6.5)) * 0.6
+  }
+  return 1.0 + ((6.5 - d) / (6.5 - 2.5)) * 1.5
+}
+
+/**
+ * Project mirrored normalized hand coordinates (mx in [0..1], y in [0..1])
+ * onto the active Three.js camera's right/up focus plane at origin (0,0,0),
+ * so hand strokes always align with screen movement direction even after 3D orbiting.
+ */
+export function toStudioWorld3D(
+  mx: number,
+  y: number,
+  z: number,
+  camera: THREE.Camera,
+  out = new THREE.Vector3()
+): THREE.Vector3 {
+  const ndcX = mx * 2.0 - 1.0
+  const ndcY = (1.0 - y) * 2.0 - 1.0
+
+  camera.updateMatrixWorld()
+  _rightAxis.setFromMatrixColumn(camera.matrixWorld, 0).normalize()
+  _upAxis.setFromMatrixColumn(camera.matrixWorld, 1).normalize()
+  camera.getWorldDirection(_forwardAxis).normalize()
+
+  const persp = camera as THREE.PerspectiveCamera
+  const fovRad = THREE.MathUtils.degToRad(persp.fov || 55)
+  const dist = Math.max(2.0, camera.position.length())
+  const aspect = persp.aspect || (typeof window !== 'undefined' ? window.innerWidth / Math.max(1, window.innerHeight) : 16 / 9)
+
+  const halfH = Math.tan(fovRad * 0.5) * dist
+  const halfW = halfH * aspect
+
+  const depthOffset = Math.max(-0.9, Math.min(0.9, z * 1.5))
+
+  out
+    .set(0, 0, 0)
+    .addScaledVector(_rightAxis, ndcX * halfW * 0.85)
+    .addScaledVector(_upAxis, ndcY * halfH * 0.85)
+    .addScaledVector(_forwardAxis, depthOffset)
+
+  return out
+}

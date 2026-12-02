@@ -1,0 +1,191 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ---- Base ---- */
+:root {
+  --neon-cyan: #00F0FF;
+  --plasma-magenta: #FF2E93;
+  --electric-violet: #8B5CF6;
+  --solar-gold: #FFB800;
+  --matrix-emerald: #00FF9D;
+  --obsidian: #05070E;
+}
+
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--obsidian);
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  color: #F8FAFC;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* ---- Touch / Canvas Lock ---- */
+.canvas-stage {
+  touch-action: none;
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+}
+
+/* ---- Safe Area Helpers ---- */
+.safe-top {
+  top: max(0.75rem, env(safe-area-inset-top));
+}
+
+.safe-bottom {
+  bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.safe-pip-bottom {
+  bottom: calc(7.5rem + env(safe-area-inset-bottom));
+}
+
+@media (min-width: 640px) {
+  .safe-pip-bottom {
+    bottom: calc(5.25rem + env(safe-area-inset-bottom));
+  }
+}
+
+.safe-drawer-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+/* ---- Glassmorphism with Cross-Browser Fallback ---- */
+.glass-panel {
+  background: rgba(12, 16, 28, 0.72);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 16px;
+}
+
+.glass-panel-sm {
+  background: rgba(12, 16, 28, 0.72);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(148, 163, 184, 0.10);
+  border-radius: 12px;
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass-panel,
+  .glass-panel-sm {
+    background: rgba(12, 16, 28, 0.88);
+  }
+}
+
+/* ---- Fluid Typography for Desktop / 4K / TV ---- */
+.hud-brand {
+  font-size: clamp(0.95rem, 1.1vw + 0.55rem, 1.35rem);
+}
+
+.hud-text {
+  font-size: clamp(0.72rem, 0.25vw + 0.66rem, 0.9rem);
+}
+
+/* ---- Neon glow utilities ---- */
+.neon-text-cyan {
+  text-shadow: 0 0 10px rgba(0, 240, 255, 0.8), 0 0 30px rgba(0, 240, 255, 0.4);
+}
+.neon-text-magenta {
+  text-shadow: 0 0 10px rgba(255, 46, 147, 0.8), 0 0 30px rgba(255, 46, 147, 0.4);
+}
+.neon-border-cyan {
+  box-shadow: 0 0 0 1px rgba(0, 240, 255, 0.5), 0 0 20px rgba(0, 240, 255, 0.2);
+  border-color: rgba(0, 240, 255, 0.5) !important;
+}
+.neon-border-magenta {
+  box-shadow: 0 0 0 1px rgba(255, 46, 147, 0.5), 0 0 20px rgba(255, 46, 147, 0.2);
+  border-color: rgba(255, 46, 147, 0.5) !important;
+}
+.neon-glow-cyan {
+  filter: drop-shadow(0 0 8px rgba(0, 240, 255, 0.7));
+}
+
+/* ---- Aurora gradient text ---- */
+.aurora-text {
+  background: linear-gradient(90deg, #00F0FF, #8B5CF6, #FF2E93);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+  animation: shimmer 3s linear infinite;
+}
+
+@keyframes shimmer {
+  0% { background-position: 0% center; }
+  100% { background-position: 200% center; }
+}
+
+/* ---- Scrollbar (hidden for clean look) ---- */
+::-webkit-scrollbar { display: none; }
+* { scrollbar-width: none; }
+
+/* ---- Tooltip (hover devices only so touch screens don't get stuck tooltips) ---- */
+@media (hover: hover) and (pointer: fine) {
+  [data-tooltip]:hover::after {
+    content: attr(data-tooltip);
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(12, 16, 28, 0.95);
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    color: #F8FAFC;
+    font-size: 11px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    white-space: nowrap;
+    z-index: 999;
+    pointer-events: none;
+    font-family: 'Plus Jakarta Sans', sans-serif;
+  }
+}
+[data-tooltip] { position: relative; }
+
+/* ---- Range input styling ---- */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: rgba(148, 163, 184, 0.18);
+  border-radius: 4px;
+  height: 4px;
+  outline: none;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px; height: 16px;
+  border-radius: 50%;
+  background: var(--neon-cyan);
+  cursor: pointer;
+  box-shadow: 0 0 8px rgba(0,240,255,0.6);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 16px; height: 16px;
+  border-radius: 50%;
+  background: var(--neon-cyan);
+  cursor: pointer;
+  border: none;
+  box-shadow: 0 0 8px rgba(0,240,255,0.6);
+}
+
+/* ---- Pinch-to-Cursor Hand Hover Highlight ---- */
+[data-hand-hover="true"] {
+  outline: 2px solid #00F0FF !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 18px rgba(0, 240, 255, 0.55), 0 0 6px rgba(255, 184, 0, 0.35) !important;
+  transform: scale(1.08);
+  transition: transform 120ms ease, box-shadow 120ms ease, outline-color 120ms ease;
+}

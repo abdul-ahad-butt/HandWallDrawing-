@@ -1,0 +1,22 @@
+# Python / Backend
+backend/.venv/
+**/__pycache__/
+**/.pytest_cache/
+**/*.pyc
+**/*.db
+**/*.db-*
+
+# Node / Frontend / Cloudflare Workers
+**/node_modules/
+frontend/dist/
+frontend/.vite/
+worker/.wrangler/
+
+# Environment secrets
+.env
+.env.local
+.env.*.local
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
